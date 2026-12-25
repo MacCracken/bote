@@ -32,6 +32,7 @@ include "lib/patra.cyr"
 include "lib/libro.cyr"
 include "lib/majra.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 include "src/log.cyr"
 include "src/error.cyr"
 include "src/protocol.cyr"
@@ -151,9 +152,9 @@ fn _ns3(prop, value) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         _sch_check_value_a(bote_req_begin(), prop, "v", value);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -163,9 +164,9 @@ fn _call_ns3(d, msg) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         codec_process_message_a(bote_req_begin(), msg, d, 0);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -327,9 +328,9 @@ fn main() {
     while (rhi < 100) { if (rhi > 0) { str_builder_add_cstr(rhb, ","); } str_builder_add_cstr(rhb, "\"^p"); str_builder_add_int(rhb, rhi); str_builder_add_cstr(rhb, ".{0,2000}$\":{}"); rhi = rhi + 1; }
     str_builder_add_cstr(rhb, "}}");
     var rhs = str_data(str_builder_build(rhb));
-    var rh0 = alloc_used();
+    var rh0 = _bote_kept();
     dispatcher_register_tool(wd, tool_def_with_output_schema(tool_def_new("w_big", "d", schema_new("object", 0, vec_new())), rhs), &h_ret);
-    assert(alloc_used() - rh0 < 12000000, "register: 100 patterns of 4,005 steps keep about their programs, under 12 MB (74 MB through 3.8.12)");
+    assert(_bote_kept() - rh0 < 12000000, "register: 100 patterns of 4,005 steps keep about their programs, under 12 MB (74 MB through 3.8.12)");
     # (3.8.12, from the 3.8.11 review) An integer multipleOf a double holds inexactly, or not at all.
     _lc_begin();
     dispatcher_register_tool(wd, tool_def_with_output_schema(tool_def_new("w_m53", "d", schema_new("object", 0, vec_new())), "{\"type\":\"object\",\"properties\":{\"a\":{\"multipleOf\":1e20}}}"), &h_ret);
@@ -489,22 +490,22 @@ fn main() {
     # ---- the heap and the arena ----
     var hm = _msg("tools/call", "\"name\":\"t_pat\",\"arguments\":{\"slug\":\"A--b\"}");
     codec_process_message_a(bote_req_begin(), hm, d, 0);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     var wi = 0;
     while (wi < 50) { codec_process_message_a(bote_req_begin(), hm, d, 0); wi = wi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: fifty calls refused by a pattern keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: fifty calls refused by a pattern keep nothing");
     var hm2 = _msg("tools/call", "\"name\":\"t_mul\",\"arguments\":{\"price\":19.995}");
     codec_process_message_a(bote_req_begin(), hm2, d, 0);
-    var h1 = alloc_used();
+    var h1 = _bote_kept();
     wi = 0;
     while (wi < 50) { codec_process_message_a(bote_req_begin(), hm2, d, 0); wi = wi + 1; }
-    assert_eq(alloc_used() - h1, 0, "heap: ...and fifty by multipleOf");
+    assert_eq(_bote_kept() - h1, 0, "heap: ...and fifty by multipleOf");
     var hm3 = _msg("tools/call", "\"name\":\"t_pp\",\"arguments\":{\"tag_env\":\"production-eu\",\"tag_1\":1}");
     codec_process_message_a(bote_req_begin(), hm3, d, 0);
-    var h3 = alloc_used();
+    var h3 = _bote_kept();
     wi = 0;
     while (wi < 50) { codec_process_message_a(bote_req_begin(), hm3, d, 0); wi = wi + 1; }
-    assert_eq(alloc_used() - h3, 0, "heap: ...and fifty by patternProperties (3.8.12)");
+    assert_eq(_bote_kept() - h3, 0, "heap: ...and fifty by patternProperties (3.8.12)");
     var fa = bote_req_arena_new();
     var fb = bote_req_arena_bytes(fa);
     assert(_sch_check_value_a(fa, parse_property("{\"type\":\"array\",\"items\":{\"anyOf\":[{\"pattern\":\"^x\"},{\"pattern\":\"^[0-9]+$\"}]}}"), "v", _many(5000, "\"12\"")) == 0, "arena: 5,000 items meeting the second of two patterns");
@@ -519,10 +520,10 @@ fn main() {
     var cc = _compile_object_body("{\"type\":\"object\",\"properties\":{\"l\":{\"type\":\"array\",\"items\":{\"pattern\":\"^[0-9]+$\",\"multipleOf\":3}}}}");
     var cv = _cat3("{\"l\":", _many(2000, "\"9\""), "}");
     assert_eq(vec_len(compiled_validate(cc, cv)), 0, "heap form: 2,000 strings through a pattern");
-    var hh = alloc_used();
+    var hh = _bote_kept();
     wi = 0;
     while (wi < 5) { compiled_validate(cc, cv); wi = wi + 1; }
-    assert((alloc_used() - hh) / 5 < 256, "heap form: ...keeping only its answer");
+    assert((_bote_kept() - hh) / 5 < 256, "heap form: ...keeping only its answer");
 
     # ---- (3.8.12, from the 3.8.11 review) a root handed the heap ----
     # A dispatcher's plain form judges on the heap allocator: what the walk makes went there
@@ -531,23 +532,23 @@ fn main() {
     var lp = parse_property("{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"^.{0,2000}$\"}}");
     var lsv = _many(100, "\"x\"");
     assert(_sch_check_value_a(default_alloc(), lp, "v", lsv) == 0, "heap root: 100 strings through a 4,003-step pattern, met");
-    var hr = alloc_used();
+    var hr = _bote_kept();
     wi = 0;
     while (wi < 5) { _sch_check_value_a(default_alloc(), lp, "v", lsv); wi = wi + 1; }
-    assert_eq(alloc_used() - hr, 0, "heap root: ...keeping nothing (12.8 MB a call through 3.8.11)");
+    assert_eq(_bote_kept() - hr, 0, "heap root: ...keeping nothing (12.8 MB a call through 3.8.11)");
     var lbad = _cat3("[\"x\",\"", _rep_s("y", 2001), "\"]");
     var lr = _sch_check_value_a(default_alloc(), lp, "v", lbad);
     assert(lr != 0 && vec_len(lr) == 1 && streq(vec_get(lr, 0), "v[1]: does not match the pattern") == 1, "heap root: a violation copied out whole");
-    hr = alloc_used();
+    hr = _bote_kept();
     _sch_check_value_a(default_alloc(), lp, "v", lbad);
-    assert(alloc_used() - hr < 256, "heap root: ...and only it kept");
+    assert(_bote_kept() - hr < 256, "heap root: ...and only it kept");
     var lc = _compile_object_body("{\"type\":\"object\",\"properties\":{\"l\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"^.{0,2000}$\"}}}}");
     var largs = _cat3("{\"l\":", lsv, "}");
     assert(compiled_check_a(default_alloc(), lc, largs) == 0, "heap root: compiled_check_a, met");
-    hr = alloc_used();
+    hr = _bote_kept();
     wi = 0;
     while (wi < 5) { compiled_check_a(default_alloc(), lc, largs); wi = wi + 1; }
-    assert_eq(alloc_used() - hr, 0, "heap root: ...keeping nothing");
+    assert_eq(_bote_kept() - hr, 0, "heap root: ...keeping nothing");
     # A walk that makes a table, uniqueItems over 1,000 integers: on the heap it was kept.
     var uc = _compile_object_body("{\"type\":\"object\",\"properties\":{\"u\":{\"type\":\"array\",\"uniqueItems\":true}}}");
     var usb = str_builder_new();
@@ -558,16 +559,16 @@ fn main() {
     var uval = str_data(str_builder_build(usb));
     var uargs = _cat3("{\"u\":", uval, "}");
     assert(compiled_check_a(default_alloc(), uc, uargs) == 0, "heap root: compiled_check_a, 1,000 integers judged unique");
-    hr = alloc_used();
+    hr = _bote_kept();
     wi = 0;
     while (wi < 5) { compiled_check_a(default_alloc(), uc, uargs); wi = wi + 1; }
-    assert_eq(alloc_used() - hr, 0, "heap root: ...keeping none of the walk's table");
+    assert_eq(_bote_kept() - hr, 0, "heap root: ...keeping none of the walk's table");
     var up = parse_property("{\"type\":\"array\",\"uniqueItems\":true}");
     assert(_sch_check_value_a(default_alloc(), up, "v", uval) == 0, "heap root: _sch_check_value_a, the same array");
-    hr = alloc_used();
+    hr = _bote_kept();
     wi = 0;
     while (wi < 5) { _sch_check_value_a(default_alloc(), up, "v", uval); wi = wi + 1; }
-    assert_eq(alloc_used() - hr, 0, "heap root: ...keeping none of it either");
+    assert_eq(_bote_kept() - hr, 0, "heap root: ...keeping none of it either");
     var lcr = compiled_check_a(default_alloc(), lc, _cat3("{\"l\":", lbad, "}"));
     assert(lcr != 0 && vec_len(lcr) == 1 && streq(vec_get(lcr, 0), "l[1]: does not match the pattern") == 1, "heap root: compiled_check_a's violation copied out");
     var ld = dispatcher_new(tool_registry_new());
@@ -575,10 +576,10 @@ fn main() {
     var lreq = codec_parse_request(_msg("tools/call", _cat3("\"name\":\"t_long\",\"arguments\":", largs, "")));
     var lresp = dispatcher_dispatch(ld, lreq, 0);
     assert(lresp != 0, "heap root: dispatcher_dispatch, the plain form, answers");
-    hr = alloc_used();
+    hr = _bote_kept();
     wi = 0;
     while (wi < 5) { dispatcher_dispatch(ld, lreq, 0); wi = wi + 1; }
-    assert((alloc_used() - hr) / 5 < 8192, "heap root: ...keeping its reply and not the walk's arrays");
+    assert((_bote_kept() - hr) / 5 < 8192, "heap root: ...keeping its reply and not the walk's arrays");
 
     # ---- (3.8.12, from the 3.8.11 review) making ready, charged through a schema ----
     var ep = parse_property(_cat3("{\"type\":\"array\",\"items\":{\"type\":\"string\",\"pattern\":\"", _rep_s("a|", 1000), "\"}}"));

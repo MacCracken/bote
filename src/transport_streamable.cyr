@@ -90,13 +90,15 @@ fn stream_event_to_wire_a(a, e) {
 #   +16 unused    reserved
 # ================================================================
 
-fn resumption_buffer_new(max_size) {
-    var rb = alloc(24);
-    store64(rb, vec_new());
+fn _rb_new_a(a, max_size) {
+    var rb = alloc_via(a, 24);
+    store64(rb, vec_new_a(a));
     store64(rb + 8, max_size);
     store64(rb + 16, 0);
     return rb;
 }
+
+fn resumption_buffer_new(max_size) { return _rb_new_a(default_alloc(), max_size); }
 
 fn resumption_buffer_default() { return resumption_buffer_new(1000); }
 
@@ -170,6 +172,16 @@ fn session_outbound_new() {
 fn session_outbound_buffer(so) { return load64(so); }
 fn session_outbound_id_gen(so) { return load64(so + 8); }
 
+# session_outbound_new for a session (3.9.0): the message that first needs the bundle is a
+# later one than made the session, and an allocation scope around it must not take it back
+# (_bote_keep). The id generator is the bundle's third word.
+fn _strm_outbound_keep() {
+    var so = _bote_keep(24);
+    store64(so, _rb_new_a(fl_allocator(), 1000));
+    store64(so + 8, so + 16);
+    return so;
+}
+
 # Lazily get (or create) the SessionOutbound bundle for an McpSession,
 # stashing it in the session's opaque outbound slot (session.cyr keeps that
 # slot type-agnostic). Returns the bundle. Installed with a compare-and-swap
@@ -178,7 +190,7 @@ fn session_outbound_id_gen(so) { return load64(so + 8); }
 fn _strm_session_outbound(session) {
     var so = mcp_session_outbound(session);
     if (so != 0) { return so; }
-    so = session_outbound_new();
+    so = _strm_outbound_keep();
     if (atomic_cas(session + 32, 0, so) == 1) { return so; }
     return mcp_session_outbound(session);
 }
@@ -252,10 +264,7 @@ fn strm_notify_sink(store) {
 #                         between them and the dispatcher's sinks take turns
 #                         (bote_conn_serial_sinks); a handler is called from any
 #                         of them. bote's own tools are safe there, and so is
-#                         registering while serving (3.7.1). An ES256 verify
-#                         holds one of sigil's 64 crypto lanes while it runs,
-#                         and finding none free refuses the token: more than
-#                         64 workers verifying at once turn good tokens away.
+#                         registering while serving (3.7.1).
 #                         Each worker keeps its own request arena, bounded by
 #                         the largest message it has served.
 # ================================================================
@@ -305,15 +314,15 @@ fn streamable_config_bearer_validator(c) { return load64(c + 64); }
 fn streamable_config_bearer_ctx(c)       { return load64(c + 72); }
 
 # ================================================================
-# Per-process resumption buffer + event-id generator (one per server)
+# Per-process resumption buffer, which a GET without a session drains and
+# nothing fills. It outlives a serve, so it is not alloc()'s: an allocation
+# scope around the serve would take that back.
 # ================================================================
 
-var _strm_event_ids = 0;
 var _strm_resumption = 0;
 
 fn _strm_init() {
-    if (_strm_event_ids == 0)  { _strm_event_ids  = event_id_gen_new(); }
-    if (_strm_resumption == 0) { _strm_resumption = resumption_buffer_default(); }
+    if (_strm_resumption == 0) { _strm_resumption = _rb_new_a(fl_allocator(), 1000); }
     return 0;
 }
 

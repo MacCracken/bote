@@ -6,19 +6,6 @@
 #
 # ws_server is pulled out of [deps] stdlib auto-inject so other test
 # files don't carry its weight — include it here directly. 2.7.2.
-#
-# COMPAT SHIM (cyrius 6.3.x): lib/ws_server.cyr still calls the pre-6.x
-# name `http_find_header`, but the stdlib's http_* header helpers were
-# renamed to sandhi_server_* and ws_server.cyr was missed in the sweep,
-# so the symbol dangles undefined. sandhi_server_find_header has the
-# identical (buf, blen, name) → allocated-cstr-or-0 contract, so forward
-# to it. Must precede the ws_server include (cyrius is single-pass).
-# Upstream fix needed: stdlib lib/ws_server.cyr should call
-# sandhi_server_find_header directly (cyrius bug — the http_*→sandhi_*
-# rename missed it). Remove this shim once that lands.
-fn http_find_header(buf, blen, name): i64 {
-    return sandhi_server_find_header_a(bote_req_alloc(), buf, blen, name);
-}
 include "lib/ws_server.cyr"
 
 # Wire format: each WebSocket TEXT frame is one JSON-RPC 2.0 message.
@@ -131,57 +118,40 @@ fn _ws_check_protocol(cfd, buf, blen, config) {
     return 0;
 }
 
-# One frame's bytes, the whole of what a frame may hold: this transport serves
-# one connection at a time. ws_server_recv allocates the length a frame's header
-# claims before any of its payload arrives, on a heap that never frees, so 14
-# bytes from a peer cost 1 MiB, once per connection.
+# This transport serves one connection at a time, so a connection's buffers are the process's,
+# each made once. Their memory is lib/freelist.cyr's and not the heap's, as the request arena's
+# is (src/protocol.cyr): an embedder's alloc_push scope would take it back (3.9.0).
+
+# One frame's bytes, the whole of what a frame may hold. Not ws_server_recv, which allocates
+# each message it returns, on a heap that never frees.
 var _ws_frame_buf = 0;
 
-# The headers ws_server_handshake reads, judged here first, on the arena: it copies each
-# to the heap before it decides, so a long one would be kept for good, a refused upgrade's
-# too. Its own rules, and a bound on `Connection`, the one it leaves free. What it keeps
-# per upgrade is then about 1.6 KB, which only the stdlib can give back.
-var BOTE_WS_CONNECTION_MAX = 256;
+# The connection's ws_server handle, 24 bytes, for ws_server_handshake_a: an Allocator (five
+# words, lib/alloc.cyr) that has this one block, and nothing for a larger request. The handshake
+# keeps nothing else (3.9.0: through cyrius 6.7.18 it put 1.6 KB on the heap for each upgrade).
+var _ws_handle[3];
+var _ws_handle_al[5];
 
-# 1 when `c` is a byte of the base64 alphabet, RFC 4648 4.
-fn _ws_b64_char(c) {
-    if (c >= 65 && c <= 90) { return 1; }
-    if (c >= 97 && c <= 122) { return 1; }
-    if (c >= 48 && c <= 57) { return 1; }
-    if (c == 43 || c == 47) { return 1; }
-    return 0;
+fn _ws_handle_alloc(st, size) {
+    if (size > 24) { return 0; }
+    return &_ws_handle;
+}
+fn _ws_handle_realloc(st, old, old_size, new_size) { return _ws_handle_alloc(st, new_size); }
+fn _ws_handle_noop(st) { return 0; }
+fn _ws_handle_free(st, ptr) { return 0; }
+
+fn _ws_handle_allocator() {
+    var a = &_ws_handle_al;
+    store64(a, &_ws_handle_alloc);
+    store64(a + 8, &_ws_handle_realloc);
+    store64(a + 16, &_ws_handle_free);
+    store64(a + 24, &_ws_handle_noop);
+    store64(a + 32, 0);
+    return a;
 }
 
-# 1 when `key` is the base64 of 16 bytes, RFC 6455 4.1: 22 of the alphabet and `==`.
-fn _ws_key_ok(key) {
-    if (strlen(key) != 24) { return 0; }
-    var i = 0;
-    while (i < 22) {
-        if (_ws_b64_char(load8(key + i)) == 0) { return 0; }
-        i = i + 1;
-    }
-    if (load8(key + 22) != 61 || load8(key + 23) != 61) { return 0; }
-    return 1;
-}
-
-# The head holds no NUL by now (bote_http_head_nul), so each value read here is the
-# whole of the line the handshake will copy.
-fn _ws_upgrade_ok(buf, n) {
-    var a = bote_req_alloc();
-    var up = sandhi_server_find_header_a(a, buf, n, "Upgrade");
-    var cn = sandhi_server_find_header_a(a, buf, n, "Connection");
-    var ver = sandhi_server_find_header_a(a, buf, n, "Sec-WebSocket-Version");
-    var key = sandhi_server_find_header_a(a, buf, n, "Sec-WebSocket-Key");
-    if (up == 0 || cn == 0 || ver == 0 || key == 0) { return 0; }
-    if (streq(up, "websocket") == 0 && streq(up, "WebSocket") == 0) { return 0; }
-    if (streq(ver, "13") == 0 || _ws_key_ok(key) == 0) { return 0; }
-    if (strlen(cn) > BOTE_WS_CONNECTION_MAX) { return 0; }
-    return 1;
-}
-
-# The token a connection presented, for its frames, and how long one may be. One
-# connection at a time is served, so one buffer serves them all, and a connection that
-# ends leaves nothing on the heap. A handler is handed a copy (bote_req_claims_kept), one
+# The token a connection presented, for its frames, and how long one may be. A connection
+# that ends leaves nothing on the heap. A handler is handed a copy (bote_req_claims_kept), one
 # per connection.
 var BOTE_WS_TOKEN_MAX = 65536;
 var _ws_token_buf = 0;
@@ -193,18 +163,6 @@ var _ws_token_buf = 0;
 # frame. A verified token is remembered (src/jwt.cyr), so a judgement costs a hash and a
 # lookup, and this bounds what a connection can make the server spend on it.
 var BOTE_WS_RECHECK_MS = 1000;
-
-# A close frame with 1008 and its reason, from the stack: ws_server_send_close puts its
-# payload on the heap.
-fn _ws_send_close_policy(ws) {
-    var cl[32];
-    var reason = "token no longer valid";
-    var rl = strlen(reason);
-    store8(&cl, 1008 >> 8);
-    store8(&cl + 1, 1008 & 255);
-    memcpy(&cl + 2, reason, rl);
-    return ws_server_send_frame(ws, WS_OP_CLOSE, &cl, 2 + rl);
-}
 
 # 1 when it is time to judge the token again: `last` is when it was last judged, by
 # clock_now_ms, and a clock that went back counts as time.
@@ -223,8 +181,12 @@ fn _ws_recheck_due(now, last) {
 # larger than BOTE_WS_PEEK_MAX, ends the look. Each frame it reads is kept, in order, for
 # the loop to serve in its turn, up to BOTE_WS_QUEUE frames in BOTE_WS_QUEUE_BYTES; past
 # that the look stops, and a cancellation behind is not seen, which the spec allows. A
-# close frame, or a client gone, is a cancellation. This transport serves one connection
-# at a time, so the buffers are the process's, made once.
+# close frame, or a client gone, is a cancellation.
+#
+# The read refuses a ping, pong or close over 125 bytes or in fragments, part way in (cyrius
+# 6.7.19), and what follows is the rest of it and not a frame. Such a one is queued as the
+# failed read it is, and no check looks past it (3.9.0): what came before it is served, and
+# the connection ends there, as when the loop reads it itself.
 var BOTE_WS_PEEK_MAX = 65536;
 var BOTE_WS_QUEUE = 16;
 var BOTE_WS_QUEUE_BYTES = 65536;
@@ -232,7 +194,7 @@ var BOTE_MSG_PEEK = 2;
 var BOTE_MSG_DONTWAIT = 64;
 var _ws_peek = 0;       # what a peek copies
 var _ws_q = 0;          # the queued frames' payloads
-var _ws_q_ops = 0;      # each frame: +0 opcode, +8 offset in _ws_q, +16 length
+var _ws_q_ops = 0;      # each frame: +0 opcode, +8 offset in _ws_q, +16 length, or -1 refused
 var _ws_q_n = 0;        # frames queued
 var _ws_q_head = 0;     # the next for the loop
 var _ws_q_used = 0;     # bytes of _ws_q used
@@ -279,6 +241,12 @@ fn _ws_q_cancels(a, i, id) {
     return codec_message_cancels_a(a, _ws_q + load64(e + 8), load64(e + 16), id);
 }
 
+# 1 when the last frame queued is one the read refused.
+fn _ws_q_refused() {
+    if (_ws_q_n == 0) { return 0; }
+    return load64(_ws_q_ops + (_ws_q_n - 1) * 24 + 16) < 0;
+}
+
 # The cancellation check, set for each frame the loop serves.
 fn _ws_cancelled(ws, a, id) {
     var fd = ws_server_fd(ws);
@@ -294,19 +262,26 @@ fn _ws_cancelled(ws, a, id) {
         if (hit == 1) { return 1; }
     }
     if (_ws_peek == 0) {
-        _ws_peek = alloc(BOTE_WS_PEEK_MAX);
-        _ws_q = alloc(BOTE_WS_QUEUE_BYTES);
-        _ws_q_ops = alloc(BOTE_WS_QUEUE * 24);
+        _ws_peek = fl_alloc(BOTE_WS_PEEK_MAX);
+        _ws_q = fl_alloc(BOTE_WS_QUEUE_BYTES);
+        _ws_q_ops = fl_alloc(BOTE_WS_QUEUE * 24);
     }
-    while (_ws_q_n < BOTE_WS_QUEUE) {
+    while (_ws_q_n < BOTE_WS_QUEUE && _ws_q_refused() == 0) {
         var pn = sys_recvfrom(fd, _ws_peek, BOTE_WS_PEEK_MAX, BOTE_MSG_PEEK | BOTE_MSG_DONTWAIT, 0, 0);
         if (pn <= 0) { return 0; }
         var fl = _ws_frame_len(_ws_peek, pn);
         if (fl <= 0 || fl > BOTE_WS_QUEUE_BYTES - _ws_q_used) { return 0; }
         var op[8];
         var got = ws_server_recv_frame(ws, _ws_q + _ws_q_used, BOTE_WS_QUEUE_BYTES - _ws_q_used, &op);
-        if (got < 0) { return 1; }
         var e = _ws_q_ops + _ws_q_n * 24;
+        if (got < 0) {
+            bote_log_warn("ws frame refused; connection closed after what came before it");
+            store64(e, WS_OP_CONTINUATION);
+            store64(e + 8, 0);
+            store64(e + 16, 0 - 1);
+            _ws_q_n = _ws_q_n + 1;
+            return 0;
+        }
         store64(e, load64(&op));
         store64(e + 8, _ws_q_used);
         store64(e + 16, got);
@@ -325,7 +300,7 @@ fn _ws_next_frame(ws, op_out) {
         var e = _ws_q_ops + _ws_q_head * 24;
         var n = load64(e + 16);
         store64(op_out, load64(e));
-        memcpy(_ws_frame_buf, _ws_q + load64(e + 8), n);
+        memcpy(_ws_frame_buf, _ws_q + load64(e + 8), n);   # a refused one's -1 copies nothing
         _ws_q_head = _ws_q_head + 1;
         if (_ws_q_head == _ws_q_n) { _ws_q_reset(); }
         return n;
@@ -341,7 +316,7 @@ fn _ws_next_frame(ws, op_out) {
 var BOTE_WS_CONTROL = 1;
 
 fn _bote_ws_recv(ws) {
-    if (_ws_frame_buf == 0) { _ws_frame_buf = alloc(WS_MAX_PAYLOAD + 1); }
+    if (_ws_frame_buf == 0) { _ws_frame_buf = fl_alloc(WS_MAX_PAYLOAD + 1); }
     var op_slot[8];
     while (1 == 1) {
         var n = _ws_next_frame(ws, &op_slot);
@@ -352,7 +327,6 @@ fn _bote_ws_recv(ws) {
             return 0;
         }
         if (op >= 8) {
-            if (n > 125) { return 0; }
             if (op == WS_OP_PING) { ws_server_send_pong(ws, _ws_frame_buf, n); }
             return BOTE_WS_CONTROL;
         } elif (op == WS_OP_TEXT || op == WS_OP_BINARY || op == WS_OP_CONTINUATION) {
@@ -393,7 +367,7 @@ fn _ws_token_holds(config, ws, held, judged) {
     if (_ws_recheck_due(now, load64(judged)) == 0) { return 1; }
     if (fncall2(ws_config_bearer_validator(config), held, ws_config_bearer_ctx(config)) == 0) {
         bote_log_warn("ws token no longer valid; connection closed");
-        _ws_send_close_policy(ws);
+        ws_server_send_close(ws, 1008, "token no longer valid");
         return 0;
     }
     store64(judged, now);
@@ -438,10 +412,6 @@ fn _bote_ws_handler(config, cfd, buf, n) {
         ws_config_bearer_ctx(config),
         &claims_slot, 0) != 0) { return 0; }
     if (_ws_check_protocol(cfd, buf, n, config) != 0) { return 0; }
-    if (_ws_upgrade_ok(buf, n) == 0) {
-        bote_http_refuse(cfd, SK_DEBUG, "ws", HTTP_BAD_REQUEST, "Bad Request", "ws_handshake");
-        return 0;
-    }
     # Past every refusal but the handshake's: the token moves off the arena, which each
     # frame rewinds, to be judged again while the connection lasts. When the validator's
     # claims are the token, they are that copy too.
@@ -456,7 +426,7 @@ fn _bote_ws_handler(config, cfd, buf, n) {
             bote_http_refuse(cfd, SK_WARN, "ws", HTTP_BAD_REQUEST, "Bad Request", "token_size");
             return 0;
         }
-        if (_ws_token_buf == 0) { _ws_token_buf = alloc(BOTE_WS_TOKEN_MAX); }
+        if (_ws_token_buf == 0) { _ws_token_buf = fl_alloc(BOTE_WS_TOKEN_MAX); }
         memcpy(_ws_token_buf, presented, tl + 1);
         ws_held = _ws_token_buf;
         if (ws_claims != 0 && ws_claims == bote_req_token()) {
@@ -465,7 +435,7 @@ fn _bote_ws_handler(config, cfd, buf, n) {
         }
     }
 
-    var ws = ws_server_handshake(cfd, buf, n);
+    var ws = ws_server_handshake_a(_ws_handle_allocator(), cfd, buf, n);
     if (ws == 0) {
         bote_http_refuse(cfd, SK_DEBUG, "ws", HTTP_BAD_REQUEST, "Bad Request", "ws_handshake");
         return 0;

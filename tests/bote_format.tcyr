@@ -34,6 +34,7 @@ include "lib/patra.cyr"
 include "lib/libro.cyr"
 include "lib/majra.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 include "src/log.cyr"
 include "src/error.cyr"
 include "src/protocol.cyr"
@@ -148,9 +149,9 @@ fn _ns3(prop, value) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         _sch_check_value_a(bote_req_begin(), prop, "v", value);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -160,9 +161,9 @@ fn _call_ns3(d, msg) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         codec_process_message_a(bote_req_begin(), msg, d, 0);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -188,9 +189,9 @@ fn _bfm_ns3(id, json) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         bote_format_test_a(bote_req_begin(), id, json, 1, strlen(json) - 1, 0);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -670,10 +671,10 @@ fn main() {
     # ---- the heap and the arena ----
     var hm = _msg("tools/call", "\"name\":\"t_fmt\",\"arguments\":{\"to\":\"a@b\"}");
     codec_process_message_a(bote_req_begin(), hm, d, 0);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     var wi = 0;
     while (wi < 50) { codec_process_message_a(bote_req_begin(), hm, d, 0); wi = wi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: fifty calls refused by a format keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: fifty calls refused by a format keep nothing");
     var fa = bote_req_arena_new();
     var fb = bote_req_arena_bytes(fa);
     assert(_sch_check_value_a(fa, parse_property("{\"type\":\"array\",\"items\":{\"format\":\"date-time\"}}"), "v", _many(3000, "\"2020-01-01T00:00:00Z\"")) == 0, "arena: 3,000 date-times, each decoded");
@@ -682,16 +683,16 @@ fn main() {
     var hp = parse_property("{\"type\":\"array\",\"items\":{\"format\":\"url\"}}");
     var hv = _many(1000, "\"http://a.bc/d\"");
     _sch_check_value_a(default_alloc(), hp, "v", hv);
-    var hh = alloc_used();
+    var hh = _bote_kept();
     wi = 0;
     while (wi < 5) { _sch_check_value_a(default_alloc(), hp, "v", hv); wi = wi + 1; }
-    assert_eq(alloc_used() - hh, 0, "heap root: 1,000 urls handed the heap keep nothing");
+    assert_eq(_bote_kept() - hh, 0, "heap root: 1,000 urls handed the heap keep nothing");
     var hu = "\"http://a.bc/d\"";
     bote_format_test_a(default_alloc(), BOTE_FMT_URL, hu, 1, strlen(hu) - 1, 0);
-    hh = alloc_used();
+    hh = _bote_kept();
     wi = 0;
     while (wi < 100) { bote_format_test_a(default_alloc(), BOTE_FMT_URL, hu, 1, strlen(hu) - 1, 0); bote_format_test_a(default_alloc(), BOTE_FMT_EMAIL, hu, 1, strlen(hu) - 1, 0); wi = wi + 1; }
-    assert_eq(alloc_used() - hh, 0, "heap: bote_format_test_a handed the heap, 200 judgements keep nothing (the request arena's, given back)");
+    assert_eq(_bote_kept() - hh, 0, "heap: bote_format_test_a handed the heap, 200 judgements keep nothing (the request arena's, given back)");
 
     # ---- one compile, across threads ----
 #ifndef CYRIUS_TARGET_AGNOS

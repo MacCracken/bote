@@ -30,6 +30,7 @@ include "lib/patra.cyr"
 include "lib/libro.cyr"
 include "lib/majra.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 include "src/log.cyr"
 include "src/error.cyr"
 include "src/protocol.cyr"
@@ -165,9 +166,9 @@ fn _key_ns(m) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t0 = clock_now_ns();
+        var t0 = _cpu_ns();
         _jx_valid_keys_a(bote_req_begin(), m, strlen(m));
-        var t = clock_now_ns() - t0;
+        var t = _cpu_ns() - t0;
         if (i == 0 || t < best) { best = t; }
         i = i + 1;
     }
@@ -188,13 +189,13 @@ fn _lc_hook(ts, level, category, msg, msg_len, sixth) {
 # Heap bytes `msg` leaves per message, through the arena, after a warm-up.
 fn _heap(msg, d, n) {
     codec_process_message_a(bote_req_begin(), msg, d, 0);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < n) {
         codec_process_message_a(bote_req_begin(), msg, d, 0);
         i = i + 1;
     }
-    return (alloc_used() - before) / n;
+    return (_bote_kept() - before) / n;
 }
 
 fn main() {
@@ -335,9 +336,9 @@ fn main() {
     var tsyn = 0;
     var si = 0;
     while (si < 3) {
-        var s0 = clock_now_ns();
+        var s0 = _cpu_ns();
         jsonx_valid(mrnd, strlen(mrnd));
-        var sd = clock_now_ns() - s0;
+        var sd = _cpu_ns() - s0;
         if (si == 0 || sd < tsyn) { tsyn = sd; }
         si = si + 1;
     }
@@ -401,13 +402,13 @@ fn main() {
         ri = ri + 1;
     }
     assert(_refused(codec_process_message(vec_get(ramp, 99), d, 0), "1"), "heap: the ramp's last refused");
-    var ra0 = alloc_used();
+    var ra0 = _bote_kept();
     ri = 0;
     while (ri < 100) {
         codec_process_message_a(bote_req_begin(), vec_get(ramp, ri), d, 0);
         ri = ri + 1;
     }
-    assert(alloc_used() - ra0 < 8388608, "heap: a ramp of 100 refused messages, each a little longer, keeps under 8 MB");
+    assert(_bote_kept() - ra0 < 8388608, "heap: a ramp of 100 refused messages, each a little longer, keeps under 8 MB");
     # (3.8.13, from the 3.8.12 review) The plain form walks for a key twice on the calling
     # thread's request arena: through 3.8.12 its table for 2,000 keys, 98 KB, stayed on the
     # heap each call.
@@ -422,10 +423,10 @@ fn main() {
     dispatcher_dispatch(pkd, pkreq, 0);
     # Forty calls with no begin between them: the walk's table is given back each time, so
     # neither the heap nor the request arena (whose chunks are the heap's) grows by it.
-    var pkh = alloc_used();
+    var pkh = _bote_kept();
     pki = 0;
     while (pki < 40) { dispatcher_dispatch(pkd, pkreq, 0); pki = pki + 1; }
-    assert((alloc_used() - pkh) / 40 < 40000, "plain form: 2,000 keys checked for one twice keep no table on the heap or the arena (98 KB a call through 3.8.12)");
+    assert((_bote_kept() - pkh) / 40 < 40000, "plain form: 2,000 keys checked for one twice keep no table on the heap or the arena (98 KB a call through 3.8.12)");
     var dupreq = req_with_params(req_new("2", "tools/call"), "{\"name\":\"t_pk\",\"name\":\"t_pk\"}");
     assert(_has(codec_serialize_response(dispatcher_dispatch(pkd, dupreq, 0)), "-32600") == 1, "plain form: ...and a key twice still refused");
     return assert_summary();

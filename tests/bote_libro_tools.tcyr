@@ -311,8 +311,8 @@ fn main() {
     var aud = libro_audit_with_agent_id(libro_audit_new(aud_chain), "service-account");
     libro_audit_log(aud, tool_call_event_new("t", 0, 1, 0, "root@victim"));
     var aud_e = vec_get(_lt_chain_entries(aud_chain), 0);
-    assert(streq(str_data(_lt_entry_agent_id(aud_e)), "service-account") == 1, "audit: caller_id cannot choose agent_id");
-    assert(_lc_has(str_data(load64(aud_e + 48)), "root@victim") == 1, "audit: ...it stays in the details as a claim");
+    assert(streq(str_cstr(_lt_entry_agent_id(aud_e)), "service-account") == 1, "audit: caller_id cannot choose agent_id");
+    assert(_lc_has(str_cstr(load64(aud_e + 48)), "root@victim") == 1, "audit: ...it stays in the details as a claim");
 
     # ---------------- 3.4.10: real input schemas, enforced by the dispatcher ----------------
     assert(registry_validate_params(reg, "libro_proof", "{}") != 0, "schema: libro_proof requires index");

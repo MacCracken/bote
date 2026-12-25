@@ -33,8 +33,8 @@ bote ships **two** distribution artifacts:
 
 | Artifact              | Profile  | Modules | Use when                                     |
 |-----------------------|----------|---------|----------------------------------------------|
-| `dist/bote.cyr`       | default  | 40      | Consumer needs bote's full transport surface |
-| `dist/bote-core.cyr`  | `core`   | 14      | Consumer wraps Dispatcher / Registry / Prompts / Resources / Content / Audit but supplies its own transport |
+| `dist/bote.cyr`       | default  | 41      | Consumer needs bote's full transport surface |
+| `dist/bote-core.cyr`  | `core`   | 15      | Consumer wraps Dispatcher / Registry / Prompts / Resources / Content / Audit but supplies its own transport |
 
 - Every tagged release must commit **both** artifacts.
 - Each bundle is a single `.cyr` file. Every public function /
@@ -61,12 +61,12 @@ that selected that profile break at `cyrius deps` time.
 Since cyrius 6.6.18 a sidecar names exactly the stdlib leaves
 `distlib`'s compile-verify proves the bundle needs, and nothing
 from the producer's own `[deps] stdlib`. Everything those leaves
-need arrives through their own requires blocks. At 3.4.11:
+need arrives through their own requires blocks. At 3.9.0:
 
 | Sidecar | Leaves |
 |---|---|
 | `dist/bote.deps` | `hashmap bayan ws_server syscalls` (4; was 32 through 3.3.16) |
-| `dist/bote-core.deps` | `hashmap` (1; was 2 through 3.4.12) |
+| `dist/bote-core.deps` | `hashmap sys` (2) |
 
 `cyrius deps` reads the sidecar and vendors those leaves. **A
 consumer that calls a stdlib family from its OWN code declares it
@@ -101,18 +101,26 @@ dep libro requires 'ct' ... is not in the cyrius stdlib
 upstream as `2026-08-12-agnosai-deps-misleading-stdlib-error`). What it
 actually means is that `./lib/` does not yet contain that module.
 
-**Minimum cyrius: 6.7.13**, stated for both bundles. Each bundle states it on
+**Minimum cyrius: 6.7.21**, stated for both bundles. Each bundle states it on
 the `# Minimum cyrius:` line that opens `src/log.cyr`, its first module, so a
 repo that copies a bundle reads it in the file it copied. The number is
 measured, not inherited: `scripts/bundle-min-cyrius.sh` builds a checkout on
-every installed toolchain. 6.7.13 and later build both bundles, pass the
-core-only smoke test and answer a ping. 6.7.2 through 6.7.12 still build
-`dist/bote-core.cyr`, which has no transport, but stop on `dist/bote.cyr` with
-`undefined variable 'SANDHI_SERVER_FAIL_CONFIG'`, because its transports need
-sandhi 1.10.10. 6.7.1 and earlier stop at `log.cyr`'s first `const`. CI checks
-that both bundles state the same minimum and that it is not newer than the pin.
-A repo on 6.7.2 through 6.7.12 can take the full bundle at 3.4.11 at the
-newest, and a repo on 6.6.x bote 3.3.17.
+every installed toolchain. 6.7.21 and later build both bundles, pass the
+core-only smoke test and answer a ping. What an earlier one stops with depends
+on how old it is:
+
+- 6.7.13 through 6.7.20: `undefined function 'fl_allocator'`, a stdlib function
+  6.7.21 added.
+- 6.7.2 through 6.7.12: the same on `dist/bote-core.cyr`, but on
+  `dist/bote.cyr` first `undefined variable 'SANDHI_SERVER_FAIL_CONFIG'`,
+  because its transports need sandhi 1.10.10.
+- 6.7.1 and older: `expected identifier, got '-'` in `lib/patra.cyr`, which
+  comes with libro, before the compiler reaches either bundle.
+
+CI checks that both bundles state the same minimum and that it is not newer than the pin.
+A repo on 6.7.13 through 6.7.20 can take bote 3.8.15 at the newest, one on
+6.7.2 through 6.7.12 the full bundle at 3.4.11 and the core one at 3.8.15, and
+one on 6.6.x bote 3.3.17.
 
 Cyrius deliberately does **not** auto-resolve stdlib — that is a
 supply-chain choice, not an oversight. Two things follow, and the
@@ -222,6 +230,30 @@ there too; the plain forms put it on the heap. What a plain form judges with, a 
 walk and its regular expressions, is not kept there (3.8.12): it is judged on a scratch
 arena of bote's own, and only the answer is copied out. A threaded server calls
 `bote_conn_arm()` once, before its first thread, so each thread has an arena of its own.
+
+A consumer may route the program's `alloc` to an arena of its own around a call into bote
+(`alloc_push` / `alloc_pop`) and rewind it after. What one message makes and a later one reads
+does not come from there (3.9.0; through 3.8.15 it did, and the next call crashed or wrote over
+the consumer's memory):
+
+- the request arena, registration's lists and the connections' buffers;
+- the tokens a JWT handle remembers, and the keys its source gives;
+- a session store's table of requests in flight, a session's stream, and the resources a
+  listen names.
+
+What a constructor returns does (a dispatcher, a session store, a JWT handle, a listen hub or
+line), so make those outside. So do four things a call leaves behind on purpose, and a call
+that leaves one belongs outside such a scope:
+
+- a session, which `initialize` makes on `http` and `streamable` with a session store;
+- a tool, prompt or resource registered or removed, and the change that puts in each session's
+  stream (`strm_notify_sink`);
+- an entry of a libro chain, which every audited call appends (`libro_audit_log`), and the list
+  the `libro_retention` tool puts in the chain's place;
+- an event a sink keeps, as majra's hub does until its subscriber has read it.
+
+What a handler or a sink is handed (`args`, the claims, an event) and a plain form's reply are
+`alloc`'s too: copy what is to be read after the scope.
 
 To carry `subscriptions/listen` over a connection of its own (3.7.3), such a consumer, on
 the full bundle, makes a ListenLine (`bote_listen_line_new(max)`), chains its sink into
@@ -516,7 +548,7 @@ Stdlib footprint of the 15 modules: `string`, `fmt`, `alloc`,
 verify finds it already in scope through `lib/patra.cyr`'s own include
 (patra is libro's named dep), which is how a pinned core consumer gets it
 too; a copied bundle must declare it (above). `log.cyr` sizes its stack line
-buffer with a `const`, which is what sets the 6.7.2 minimum. No core module
+buffer with a `const`. No core module
 calls into `tls` / `sandhi` /
 `sigil` / `ws_server` / `slice`.
 

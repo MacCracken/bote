@@ -200,7 +200,7 @@ The primary security-relevant surface areas are:
   does is `https://`, against the system's roots or `BOTE_JWKS_CA`, or `http://` to a loopback
   address, which no one on a network can answer for, no userinfo, no redirect, at most 1 MiB, and a
   5 s deadline for the whole fetch, its DNS lookup included: it is made in a child that is killed at
-  the deadline, which also keeps sandhi's 175 KB per TLS connection off the server's heap. A set that
+  the deadline. A set that
   changes forgets every remembered token, so a key the authorization server removes stops passing
   tokens within one refresh. A plain-http URL to anywhere but loopback would let anyone on the path
   mint tokens, and is refused.
@@ -214,10 +214,9 @@ The primary security-relevant surface areas are:
 - **WebSocket upgrades** — cyrius's `ws_server_handshake` copies four of the client's headers to the
   heap before it judges them, and through **3.6.3** a refused upgrade with a 60 KB header kept 60 KB,
   with no token needed on `bote ws`. Since **3.6.4** bote judges those headers on its request arena
-  first, by the handshake's own rules and with `Connection` at most 256 bytes, so a refused upgrade
-  keeps nothing. A completed one keeps about 1.6 KB, all of it the handshake's: a client that can
-  connect can still grow the heap by that much a connection, and only an upstream fix ends it.
-  Since **3.6.6** a connection's token is judged again by the validator that took it, at most once a
+  first, so a refused upgrade kept nothing, and a completed one kept about 1.6 KB, all of it the
+  handshake's. Since **3.9.0** the handshake (cyrius 6.7.19 and later) reads them in place, and an
+  upgrade keeps nothing, refused or completed. Since **3.6.6** a connection's token is judged again by the validator that took it, at most once a
   second, so a token that expires, or whose key leaves the set, ends the connection with close code
   1008 within a second, where it used to last as long as the connection.
 - **Scopes** — since **3.6.3** a tool can require scopes, and a token lacking any of them gets a
@@ -249,7 +248,7 @@ The primary security-relevant surface areas are:
   reaches the heap only when a handler is handed it.
   A valid tool, prompt, resource or completion call still leaves
   what its handler is handed and whatever the handler allocates, because the 2.0
-  handler ABI lets a handler keep them (roadmap 3.8.x). On a server without auth,
+  handler ABI lets a handler keep them (roadmap 3.9.x). On a server without auth,
   that means any client that can call one.
   Sessions expire, the store holds at most `BOTE_SESSION_MAX` (4096) and answers
   503 when full of live ones, and a session is minted only after `initialize`
@@ -262,9 +261,9 @@ The primary security-relevant surface areas are:
   configured one: a client's `caller_id` is recorded as a claim, not as who acted.
 - **Filesystem tools** — confined to `BOTE_FS_ROOT`. Since **3.4.15** a path may not
   pass through a symlink, `fs_write` replaces a symlink rather than writing through
-  it, and a FIFO cannot hang the server. The check is by name, because the stdlib
-  has no `openat`, so a local writer racing it inside the root could still swap a
-  link in. No tool can create one. This is a floor, not a sandbox.
+  it, and a FIFO cannot hang the server. The check is by name, so a local writer
+  racing it inside the root could still swap a link in (roadmap 3.10.x). No tool
+  can create one. This is a floor, not a sandbox.
 - **Outbound requests** — the `host` module's SSRF guard rejects URLs targeting
   loopback / link-local / private / cloud-metadata endpoints (IPv4 and IPv6)
   before any network call. `web_fetch`, the built-in tool that fetches a
@@ -284,10 +283,15 @@ The primary security-relevant surface areas are:
   (`BOTE_WEB_TIMEOUT_MS`, default 15 s), because every client waits on an outbound
   call. Since **3.6.5** each request is made in a child process
   (`src/fetch.cyr`), which the parent kills at that deadline, DNS included, and
-  which takes away what sandhi keeps on the heap for an `https://` request: about
-  175 KB each, which a client calling either tool could otherwise have grown the
-  server by for good. The parent reads back only the record the child writes,
-  bounded in size.
+  which takes away whatever the request allocated. The parent reads back only the
+  record the child writes, bounded in size. On agnos, which has no such child, the
+  server makes the request itself, to the same deadline. Through **3.8.15** each one
+  kept memory for good there, about 200 KB for a `web_search` with 37 KB of results;
+  since **3.9.0** the request keeps nothing there, and the tool's result stays as
+  a handler's does (Memory, above).
+- **What a handler executes** — since **3.9.0** the Unix transport's listener and its
+  clients' sockets are close-on-exec, so a program a handler runs inherits neither.
+  The HTTP family's accepted sockets are sandhi's, which does not mark them.
 - **Request heads** — since **3.6.5** a request whose head holds a NUL byte is
   refused with a 400 on `http`, `streamable`, `bridge` and `ws`, before any header
   is read (RFC 9110 §5.5). bote reads a value up to a NUL and the stdlib's
@@ -309,9 +313,9 @@ The primary security-relevant surface areas are:
 
 | Version | Supported |
 | ------- | --------- |
-| 3.8.x   | Yes (current minor) |
-| 3.7.x   | Yes (prior minor) |
-| < 3.7   | No        |
+| 3.9.x   | Yes (current minor) |
+| 3.8.x   | Yes (prior minor) |
+| < 3.8   | No        |
 
 ## Reporting a Vulnerability
 

@@ -171,8 +171,8 @@ fn _gate_sweep() {
 }
 
 _gate_sweep();
-var gate_used = alloc_used();
+var gate_used = _bote_kept();
 _gate_sweep();
-if (alloc_used() != gate_used) { sys_exit(40); }
+if (_bote_kept() != gate_used) { sys_exit(40); }
 
 sys_exit(0);

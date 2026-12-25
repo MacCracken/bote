@@ -45,8 +45,7 @@
 # only say that socket, bind, listen or accept had failed. run_opts records
 # the step and the errno in the struct it is given. A new struct reads the same
 # defaults as none (tests/bote.tcyr pins that), so that record is the only
-# difference. It needs sandhi 1.10.10, which is what sets the minimum cyrius
-# at the top of src/log.cyr.
+# difference.
 
 var BOTE_SEND_TIMEOUT_MS = 30000;
 var BOTE_UNIX_IDLE_MS = 0;
@@ -123,6 +122,53 @@ fn bote_conn_readable(fd) {
     if (sys_ppoll(&pfd, 1, &ts, 0, 8) <= 0) { return 0; }
     return (load16(&pfd + 6) & BOTE_POLL_IN) != 0;
     #endif
+}
+
+# ## A line's buffer (3.9.0)
+#
+# stdio and the Unix transport read a message a line at a time, into a buffer of
+# BOTE_LINE_START bytes. When a line has filled it without ending, the buffer doubles, up to
+# the longest line the transport takes (transport_stdio_with_max_line,
+# transport_unix_with_max_line). So a server whose lines stay short keeps the first buffer,
+# whatever its limit, and one that was sent a long line keeps the buffer that held it, for the
+# next. The one outgrown is given back: it comes from lib/freelist.cyr, as the request arena's
+# chunks do (src/protocol.cyr), and not from the heap, which gives nothing back.
+#
+# A line buffer (16 B, static, its owner's): +0 its memory, 0 before the first, +8 its bytes.
+var BOTE_LINE_START = 131072;
+
+# `lb` ready for lines of up to `max` bytes: 1, or 0 when there is no memory. It keeps what it
+# has, unless that is larger than `max`, which was lowered since.
+fn bote_line_buf_ready(lb, max) {
+    if (load64(lb) != 0) {
+        if (load64(lb + 8) <= max) { return 1; }
+        fl_free(load64(lb));
+        store64(lb, 0);
+    }
+    var cap = BOTE_LINE_START;
+    if (cap > max) { cap = max; }
+    var b = fl_alloc(cap);
+    if (b == 0) { return 0; }
+    store64(lb, b);
+    store64(lb + 8, cap);
+    return 1;
+}
+
+# Give `lb`, whose first `used` bytes are a line not ended, more room, as far as `max`: 1, or 0
+# when it has all of that or there is no memory. The memory moves, so not while a message in
+# it is being served.
+fn bote_line_buf_grow(lb, used, max) {
+    var cap = load64(lb + 8);
+    if (cap >= max) { return 0; }
+    cap = cap * 2;
+    if (cap > max) { cap = max; }
+    var b = fl_alloc(cap);
+    if (b == 0) { return 0; }
+    memcpy(b, load64(lb), used);
+    fl_free(load64(lb));
+    store64(lb, b);
+    store64(lb + 8, cap);
+    return 1;
 }
 
 # One WARN line for a peer dropped because a write to it failed: with the
@@ -208,8 +254,7 @@ fn _bote_conn_req_state() {
     var s = thread_local_get(_bote_conn_slot);
     if (s == 0) {
         # Zeroed: a cancellation check (3.7.5) is a function bote calls.
-        s = alloc(BOTE_REQ_STATE_BYTES);
-        memset(s, 0, BOTE_REQ_STATE_BYTES);
+        s = _bote_keep(BOTE_REQ_STATE_BYTES);
         thread_local_set(_bote_conn_slot, s);
     }
     return s;

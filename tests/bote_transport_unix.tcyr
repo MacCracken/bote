@@ -1,16 +1,10 @@
 # bote_transport_unix.tcyr — src/transport_unix.cyr.
 #
-# NEW at 3.2.1. This module had ZERO test coverage: no test file
-# included it, and no assertion anywhere touched transport_unix_run,
-# _unix_sockaddr, _unix_process_lines or _unix_handle_client.
-#
-# transport_unix_run itself cannot be unit-tested — it blocks in an
-# accept loop forever — which is exactly why 3.2.1 factors the
-# accept-error classification out into the pure `_unix_accept_action`
-# and `_unix_backoff_next`. Those, plus the pure `_unix_sockaddr`, are
-# what this file covers. A live-socket integration test would be
-# net-new infrastructure (the repo has no socket-test harness at all)
-# and is scoped separately.
+# transport_unix_run blocks in its accept loop, so what it is made of is
+# tested piece by piece: the pure `_unix_accept_action`, `_unix_backoff_next`
+# and `_unix_sockaddr`, the listener and the accept it uses, and
+# `_unix_handle_client` over a socketpair. The run itself is called for the
+# paths it refuses, and scripts/transport-smoke.sh runs it whole.
 
 include "lib/string.cyr"
 include "lib/fmt.cyr"
@@ -396,6 +390,28 @@ fn main() {
     assert_eq(_ov_has(ov_out, "\"id\":77"), 0, "overlong: its tail never runs as a message");
     sys_close(ov_a);
     sys_close(ov_b);
+
+    # ---------------- 3.9.0: neither the listener nor a client reaches an executed program ----------------
+    var cx_path = "build/unix-cloexec.sock";
+    sys_unlink(cx_path);
+    var cx_l = _unix_socket();
+    assert(cx_l >= 0, "cloexec: a listener's socket");
+    var cx_addr = alloc(110);
+    var cx_n = _unix_sockaddr(cx_addr, cx_path);
+    assert_eq(sys_bind(cx_l, cx_addr, cx_n), 0, "cloexec: bound");
+    assert_eq(sys_listen(cx_l, 4), 0, "cloexec: listening");
+    var cx_c = sys_socket(AF_UNIX, SOCK_STREAM, 0);
+    assert_eq(sys_connect(cx_c, cx_addr, cx_n), 0, "cloexec: a client connects");
+    var cx_a = _unix_accept(cx_l);
+    assert(cx_a >= 0, "cloexec: and is accepted");
+    # F_GETFD (1) answers FD_CLOEXEC (1).
+    assert_eq(sys_fcntl(cx_l, 1, 0), 1, "cloexec: the listener closes on exec");
+    assert_eq(sys_fcntl(cx_a, 1, 0), 1, "cloexec: the client's socket closes on exec");
+    assert_eq(sys_fcntl(cx_c, 1, 0), 0, "cloexec: a socket nobody marked does not");
+    sys_close(cx_a);
+    sys_close(cx_c);
+    sys_close(cx_l);
+    sys_unlink(cx_path);
 
     # A path that is no socket is not replaced, and one too long is not cut.
     var pf = "build/unix-not-a-socket";

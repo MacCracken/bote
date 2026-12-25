@@ -480,7 +480,7 @@ fn main() {
     bote_req_begin();
     ssrf_check(hl_url);
     ssrf_host(hl_url);
-    var hl_before = alloc_used();
+    var hl_before = _bote_kept();
     var hl_i = 0;
     while (hl_i < 10) {
         bote_req_begin();
@@ -488,18 +488,18 @@ fn main() {
         ssrf_host(hl_url);
         hl_i = hl_i + 1;
     }
-    assert_eq(alloc_used() - hl_before, 0, "heap: ten checks of a 60 KB URL, and its host, keep nothing");
+    assert_eq(_bote_kept() - hl_before, 0, "heap: ten checks of a 60 KB URL, and its host, keep nothing");
     memcpy(hl_url, "http://", 7);
     memset(hl_url + 7, 97, 60000);
     memcpy(hl_url + 60007, ".com/", 6);
     bote_req_begin();
     assert_eq(ssrf_check(hl_url), SSRF_OK, "heap: a 60 KB host is judged");
     ssrf_host(hl_url);
-    var hl_b2 = alloc_used();
+    var hl_b2 = _bote_kept();
     bote_req_begin();
     ssrf_check(hl_url);
     assert(strlen(ssrf_host(hl_url)) == 60004, "heap: ...and named");
-    assert_eq(alloc_used() - hl_b2, 0, "heap: ...and its copies are on the arena");
+    assert_eq(_bote_kept() - hl_b2, 0, "heap: ...and its copies are on the arena");
 
     return assert_summary();
 }

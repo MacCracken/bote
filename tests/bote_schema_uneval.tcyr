@@ -31,6 +31,7 @@ include "lib/patra.cyr"
 include "lib/libro.cyr"
 include "lib/majra.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 include "src/log.cyr"
 include "src/error.cyr"
 include "src/protocol.cyr"
@@ -319,16 +320,16 @@ fn main() {
     var p1 = _named_pattern(2000);
     var p2 = _named_pattern(4000);
     _why(p1);
-    var h0 = alloc_used();
-    var t1 = clock_now_ns();
+    var h0 = _bote_kept();
+    var t1 = _cpu_ns();
     _why(p1);
-    t1 = clock_now_ns() - t1;
-    var k1 = alloc_used() - h0;
-    h0 = alloc_used();
-    var t2 = clock_now_ns();
+    t1 = _cpu_ns() - t1;
+    var k1 = _bote_kept() - h0;
+    h0 = _bote_kept();
+    var t2 = _cpu_ns();
     _why(p2);
-    t2 = clock_now_ns() - t2;
-    var k2 = alloc_used() - h0;
+    t2 = _cpu_ns() - t2;
+    var k2 = _bote_kept() - h0;
     assert(k2 < 8 * 1024 * 1024, "review: 4,000 named groups and backreferences keep under 8 MB");
     assert(t2 < t1 * 4 + 20000000, "review: twice the groups, not four times the time");
 
@@ -337,28 +338,28 @@ fn main() {
     assert(_sch_kinds_map_c(2020) == _sch_kinds_map_c(2020), "review: a kinds map made once");
     _sch_kinds_map_c(2019);
     _sch_words_c(1, BOTE_SCH_RULES_2019);
-    h0 = alloc_used();
+    h0 = _bote_kept();
     _sch_words_c(0, BOTE_SCH_RULES_07);
     _sch_words_c(1, BOTE_SCH_RULES_2019);
     _sch_kinds_map_c(2019);
-    assert_eq(alloc_used() - h0, 0, "review: a word list and a kinds map asked for again keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "review: a word list and a kinds map asked for again keep nothing");
     var plain = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"minLength\":1},\"b\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"a\"],\"additionalProperties\":false}";
     _sch_compiled_why(plain);
-    h0 = alloc_used();
+    h0 = _bote_kept();
     _sch_compiled_why(plain);
-    assert(alloc_used() - h0 < 8192, "review: a plain schema's compile check keeps under 8 KB");
+    assert(_bote_kept() - h0 < 8192, "review: a plain schema's compile check keeps under 8 KB");
 
     # ---- The heap: refused results keep nothing ----
     var hp = parse_property("{\"properties\":{\"a\":{}},\"anyOf\":[{\"properties\":{\"b\":{}},\"required\":[\"b\"]},{\"prefixItems\":[{},{}]}],\"unevaluatedProperties\":false,\"unevaluatedItems\":false}");
     _sch_check_value_a(bote_req_begin(), hp, "v", "{\"a\":1,\"c\":2}");
-    var hh = alloc_used();
+    var hh = _bote_kept();
     var hi = 0;
     while (hi < 50) {
         _sch_check_value_a(bote_req_begin(), hp, "v", "{\"a\":1,\"c\":2}");
         _sch_check_value_a(bote_req_begin(), hp, "v", "[1,2,3]");
         hi = hi + 1;
     }
-    assert_eq(alloc_used() - hh, 0, "heap: a hundred results refused for what they did not evaluate keep nothing");
+    assert_eq(_bote_kept() - hh, 0, "heap: a hundred results refused for what they did not evaluate keep nothing");
 
     return assert_summary();
 }

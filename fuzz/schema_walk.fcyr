@@ -1304,10 +1304,10 @@ fn main() {
             if (iv == 0) { skipped = skipped + 1; k = k + 1; continue; }
             var want = _ok(sv, iv);
             if (want < 0) { println(sch); return 10; }
-            var h0 = alloc_used();
+            var h0 = _bote_kept();
             var got = 0;
             if (_sch_check_value_a(a, prop, "v", inst) == 0) { got = 1; }
-            heap = heap + alloc_used() - h0;
+            heap = heap + _bote_kept() - h0;
             if (got != want) { println(sch); println(inst); println_int(got); return 10; }
             if (got == 1) { passed = passed + 1; } else { refused = refused + 1; }
             k = k + 1;

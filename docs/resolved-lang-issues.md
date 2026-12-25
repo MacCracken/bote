@@ -9,7 +9,8 @@ the new pin.
 The port-era language-feedback log (all resolved by cyrius 4.4.3) is
 [docs/cyrius-feedback.md](cyrius-feedback.md). New toolchain issues are
 filed in the cyrius repo; bote's filings are archived there under
-`docs/development/issues/archived/` (six as of 3.4.11).
+`docs/development/issues/archived/` (ten as of 3.9.0), and its sandhi
+filings in the sandhi repo's `archive/` (three).
 
 ---
 
@@ -122,17 +123,85 @@ same toolchain.
 
 ---
 
+## 2026-11 — `2026-11-02-bote-fork-needs-the-allocator-locks.md`
+
+**Symptom:** a program forked from a threaded process could inherit an
+allocator lock that no thread of its own would release, and stop at its
+first allocation. bote took both allocators' locks itself, by their
+underscore names.
+
+**Fixed:** cyrius 6.7.19, `fork_safe()`.
+
+**Bote adoption:** bote 3.9.0; `src/fetch.cyr`'s own copy is gone.
+
+---
+
+## 2026-11 — `2026-11-02-bote-growable-arena-keeps-a-chunk-per-larger-request.md`
+
+**Symptom:** a growable arena linked a new chunk for each request a
+little larger than the last, and kept them all: 105 MB for 300 messages.
+
+**Fixed:** cyrius 6.7.19.
+
+**Bote adoption:** none. bote's request arena is its own since 3.7.0 and
+stays so, because it rewinds to a mark and the stdlib's rewinds only to
+its start.
+
+---
+
+## 2026-11 — `2026-11-02-bote-ws-server-handshake-keeps-client-headers-on-heap.md`
+
+**Symptom:** `ws_server_handshake` read the client's headers onto the
+heap, which never frees: whatever a refused upgrade sent stayed there.
+bote checked and bounded the headers before it called the handshake.
+
+**Fixed:** cyrius 6.7.19, `ws_server_handshake_a`.
+
+**Bote adoption:** bote 3.9.0. The checks are gone, and an upgrade keeps
+nothing (1,600 B before).
+
+---
+
+## 2026-11 — `2026-11-04-bote-regex-search-quadratic-global-state-heap-per-start.md`
+
+**Symptom:** a search was quadratic in the string, allocated at each
+start, kept its state in globals and matched bytes.
+
+**Fixed:** cyrius 6.7.22.
+
+**Bote adoption:** none. bote's `pattern` engine reads JavaScript's
+syntax and charges a search to a budget, which the stdlib's does not.
+
+---
+
+## 2026-11 — sandhi's `2026-11-02-bote-tls-connect-keeps-each-connection-on-the-heap.md`
+
+**Symptom:** every `https://` request kept its TLS connection on the
+heap, 178,680 B a request.
+
+**Fixed:** sandhi 1.14.0, folded since cyrius 6.7.19.
+
+**Bote adoption:** bote 3.9.0. sandhi keeps 0 B a request. On agnos,
+where the server makes a request itself, bote's own functions kept
+memory beside it, their headers and a `web_search`'s parsed reply, and
+that is on the request arena since 3.9.0 too. A token naming an unknown
+key has the set asked for again there, as elsewhere. On the other targets
+bote still makes its requests in a child, which its deadline and a
+cancellation can end.
+
+---
+
 ## Pattern
 
 Every one of these followed the same workflow:
 
 1. bote hits a real-world upstream limitation during a feature ship
-2. The symptom + reproducer is written up as an issue — in the cyrius repo for a toolchain defect (where all six of bote's live today, under `docs/development/issues/archived/`), or under bote's `docs/development/issues/` for a bote-side one
+2. The symptom + reproducer is written up as an issue — in the cyrius repo for a toolchain defect (where all ten of bote's live today, under `docs/development/issues/archived/`), or under bote's `docs/development/issues/` for a bote-side one
 3. The cyrius agent picks it up on their own schedule
 4. Upstream fix ships in a cyrius release
 5. bote bumps its pin + adopts
-6. bote 2.x patch release closes the loop
+6. a bote release closes the loop
 
-Total time from report → resolution → bote adoption for each:
-same-day or next-day in practice. The pattern's held across four
-cyrius minor versions (4.5 → 4.6 → 4.7 → 4.8).
+From report to resolution to adoption took a day or two through the 4.x
+toolchains. The November 2026 ones were fixed within the 6.7.19 to 6.7.24
+releases and adopted together at bote 3.9.0.

@@ -387,9 +387,9 @@ fn main() {
                 var p = 0;
                 while (p <= n && want == 0) { if (_ends(tree, s, n, p) != 0) { want = 1; } p = p + 1; }
                 var a = bote_req_begin();
-                var h0 = alloc_used();
+                var h0 = _bote_kept();
                 var got = bote_rx_test_a(a, rx, body, 0, strlen(body), 0);
-                heap = heap + alloc_used() - h0;
+                heap = heap + _bote_kept() - h0;
                 if (got != want) { println(pat); println(body); println_int(got); return 10; }
                 if (got == 1) { matched = matched + 1; } else { missed = missed + 1; }
                 k = k + 1;

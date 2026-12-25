@@ -333,10 +333,10 @@ fn main() {
     str_builder_add_cstr(hsb, ",\"extra\":1}");
     var hv = str_data(str_builder_build(hsb));
     _sch_check_value_a(bote_req_begin(), hs, "v", hv);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     li = 0;
     while (li < 100) { _sch_check_value_a(bote_req_begin(), hs, "v", hv); li = li + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: a hundred judgements, thirteen violations each, keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: a hundred judgements, thirteen violations each, keep nothing");
     var bigs = str_builder_new();
     str_builder_add_cstr(bigs, "{\"s\":\"");
     li = 0;
@@ -476,10 +476,10 @@ fn main() {
     var c80 = _compile_object_body(str_data(str_builder_build(h80)));
     var v80 = _cat3("{\"list\":", itv, "}");
     assert_eq(vec_len(compiled_validate(c80, v80)), 0, "seen: 18,000 objects against 80 properties pass through compiled_validate");
-    var hb0 = alloc_used();
+    var hb0 = _bote_kept();
     li = 0;
     while (li < 5) { compiled_validate(c80, v80); li = li + 1; }
-    assert((alloc_used() - hb0) / 5 < 4096, "seen: ...and keep what its answer takes, no table an object (1.58 MB a call at 3.8.6)");
+    assert((_bote_kept() - hb0) / 5 < 4096, "seen: ...and keep what its answer takes, no table an object (1.58 MB a call at 3.8.6)");
     var v80b = _cat("{\"list\":[{\"q79\":\"x\"},{\"q0\":1,\"q79\":2}", ",{\"q5\":\"y\"}]}");
     var r80 = compiled_validate(c80, v80b);
     assert(vec_len(r80) == 2 && streq(vec_get(r80, 0), "list[0].q79: expected integer") == 1 && streq(vec_get(r80, 1), "list[2].q5: expected integer") == 1, "seen: the bits find the last slot and others, and each object's own");

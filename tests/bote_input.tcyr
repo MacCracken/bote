@@ -296,10 +296,10 @@ fn main() {
     var cm0[16];
     var cm1[16];
     bote_req_mark(&cm0);
-    var ch0 = alloc_used();
+    var ch0 = _bote_kept();
     var cv = bote_caps_have("{\"elicitation\":{\"form\":{}},\"sampling\":{}}", "elicitation.form") + bote_caps_have("{\"roots\":{}}", "roots");
     bote_req_mark(&cm1);
-    assert(cv == 2 && load64(&cm0) == load64(&cm1) && load64(&cm0 + 8) == load64(&cm1 + 8) && alloc_used() == ch0, "caps: asking allocates nothing, so a handler's own thread may ask");
+    assert(cv == 2 && load64(&cm0) == load64(&cm1) && load64(&cm0 + 8) == load64(&cm1 + 8) && _bote_kept() == ch0, "caps: asking allocates nothing, so a handler's own thread may ask");
 
     # ---- The builder's bytes, and what goes out ----
     _ir_mode = 1;
@@ -559,9 +559,9 @@ fn main() {
     var long_s = str_data(str_builder_build(lb));
     var plain_m = _mreq("tools/call", "\"name\":\"t_plain\",\"arguments\":{}", EL);
     codec_process_message_a(bote_req_begin(), plain_m, hd, 0);
-    var hb0 = alloc_used();
+    var hb0 = _bote_kept();
     codec_process_message_a(bote_req_begin(), plain_m, hd, 0);
-    var base = alloc_used() - hb0;
+    var base = _bote_kept() - hb0;
     _ir_ret = _cat3("{\"resultType\":\"input_required\",\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\",\"params\":{\"message\":\"", long_s, "\"}}},\"requestState\":\"long\"}");
     var ask_m = _mreq("tools/call", "\"name\":\"t_ask\",\"arguments\":{}", EL);
     var ask_r = codec_process_message_a(bote_req_begin(), ask_m, hd, 0);
@@ -582,10 +582,10 @@ fn main() {
     var hm = 0;
     while (hm < vec_len(rmsgs)) {
         codec_process_message_a(bote_req_begin(), vec_get(rmsgs, hm), hd, 0);
-        var h0 = alloc_used();
+        var h0 = _bote_kept();
         var k = 0;
         while (k < 10) { codec_process_message_a(bote_req_begin(), vec_get(rmsgs, hm), hd, 0); k = k + 1; }
-        assert_eq(alloc_used() - h0, base * 10 * vec_get(rkeep, hm), _cat("heap: ten, each keeping only args: ", vec_get(rnames, hm)));
+        assert_eq(_bote_kept() - h0, base * 10 * vec_get(rkeep, hm), _cat("heap: ten, each keeping only args: ", vec_get(rnames, hm)));
         hm = hm + 1;
     }
     _ir_ret = 0;

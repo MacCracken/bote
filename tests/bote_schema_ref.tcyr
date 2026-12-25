@@ -33,6 +33,7 @@ include "lib/patra.cyr"
 include "lib/libro.cyr"
 include "lib/majra.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 include "src/log.cyr"
 include "src/error.cyr"
 include "src/protocol.cyr"
@@ -232,9 +233,9 @@ fn _msg_ns(d, m) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         codec_process_message_a(bote_req_begin(), m, d, 0);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -633,10 +634,10 @@ fn main() {
     assert(dispatcher_register_tool(id, tool_def_new("t_inh", "d", tool_schema_from_json(inh)), &h_tool) == 0, "keys: allOf inheritance with nine properties");
     var im = _inh_msg(20, 2000);
     codec_process_message_a(bote_req_begin(), im, id, 0);
-    var ih0 = alloc_used();
+    var ih0 = _bote_kept();
     var ii = 0;
     while (ii < 5) { codec_process_message_a(bote_req_begin(), im, id, 0); ii = ii + 1; }
-    assert_eq(alloc_used() - ih0, 0, "keys: twenty levels of 2,000-byte keys keep nothing (204 MB through 3.8.10)");
+    assert_eq(_bote_kept() - ih0, 0, "keys: twenty levels of 2,000-byte keys keep nothing (204 MB through 3.8.10)");
     # Ten levels of 6,000-byte keys: 128 KB of the arena with each copy given back, 320 KB
     # kept, both bounded since by the walk's charge (through 3.8.10, hundreds of megabytes).
     var ia = bote_req_arena_new();
@@ -741,10 +742,10 @@ fn main() {
     var hm = _msg("tools/call", _cat3("\"name\":\"t_h\",\"arguments\":", _nest(60, "{\"v\":true}"), ""));
     var hr = codec_process_message_a(bote_req_begin(), hm, hd, 0);
     assert(_has(hr, "matches no schema in anyOf") == 1, "heap: (refused sixty levels down)");
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     wi = 0;
     while (wi < 50) { codec_process_message_a(bote_req_begin(), hm, hd, 0); wi = wi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: fifty refused calls through references keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: fifty refused calls through references keep nothing");
     var fa = bote_req_arena_new();
     var fb = bote_req_arena_bytes(fa);
     assert(_sch_check_value_a(fa, parse_property("{\"$defs\":{\"s\":{\"type\":\"string\"},\"i\":{\"type\":\"integer\"}},\"type\":\"array\",\"items\":{\"anyOf\":[{\"$ref\":\"#/$defs/s\"},{\"$ref\":\"#/$defs/i\"}]}}"), "v", _many(5000, "1")) == 0, "arena: 5,000 items meeting a reference in anyOf");

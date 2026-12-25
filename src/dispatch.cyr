@@ -48,7 +48,7 @@ fn _mcp_emit_versions(sb) {
     return 0;
 }
 
-fn _bote_server_version() { return "3.8.15"; }
+fn _bote_server_version() { return "3.9.0"; }
 
 # ================================================================
 # Tool name validation
@@ -360,11 +360,8 @@ fn _dsp_tool_serving(a, d, name, ver, ver_out, has_out, fp_out) {
     bote_reg_read();
     var t = _registry_get_u(dispatcher_registry(d), name);
     if (t != 0) {
-        # A word at a time: the stdlib's memcpy goes a byte at a time, 240 ns for 144 bytes,
-        # which every call paid.
         var snap = alloc_via(a, 152);
-        var w = 0;
-        while (w < 152) { store64(snap + w, load64(t + w)); w = w + 8; }
+        memcpy(snap, t, 152);
         t = snap;
     }
     var has = map_has(dispatcher_handlers(d), name);
@@ -834,9 +831,9 @@ fn _tool_matches_profile(t, profile) {
 # {"profile":"<tag>"} in tools/list params, only tools tagged with that
 # profile are returned (exact-match). When absent (0), the full tool list is
 # returned — byte-identical to pre-extension behavior.
-# Room for one tool's entry in tools/list. The helpers that write it grow a
-# builder on the heap, so this sizes the arena builder up front. A short
-# estimate costs one growth on the heap, nothing worse.
+# Room for one tool's entry in tools/list, so that the list's builder is made once at its
+# size: one that outgrows its buffer leaves it on the arena until the next message, and a
+# short estimate costs that and nothing worse. (Through cyrius 6.7.20 it grew on the heap.)
 fn _dsp_room(cstr) {
     if (cstr == 0) { return 0; }
     return 6 * strlen(cstr);
@@ -1551,8 +1548,8 @@ fn dispatcher_dispatch(d, request, claims) {
 # results and resources/read, and serverInfo in `_meta`.
 #
 # ttlMs is 0, which tells a client to re-fetch: a promise that a list stays fresh
-# needs a way to say it changed, and that is subscriptions/listen (roadmap 3.7.x).
-# For the same reason, this path advertises no listChanged. cacheScope is
+# needs a way to say it changed, and that is subscriptions/listen (3.7.2), which a
+# client need not hold. cacheScope is
 # "private" because a tool list may differ per authorization context.
 # ================================================================
 
@@ -2681,8 +2678,7 @@ fn _dsp_serve_a(a, d, request, claims, pos, plen, modern) {
     # record — it is liveness, not activity, and a keepalive every few
     # seconds would swamp the chain.
     #
-    # bote answers pings; it does not originate them. Server→client pings
-    # need the push path that real-time streaming brings (roadmap 3.7.x).
+    # bote answers pings; it does not originate them.
     if (streq(method, "ping") == 1) {
         return resp_success_a(a, id, "{}");
     }

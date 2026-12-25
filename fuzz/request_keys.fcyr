@@ -220,10 +220,10 @@ var round = 0;
 while (round < 20000) {
     var n = _round(round + 2);
     var a = bote_req_begin();
-    var h = alloc_used();
+    var h = _bote_kept();
     var kv = _jx_valid_keys_a(a, _buf, n);
     var rp = _jx_repeats_n_a(a, _buf, n, 0);
-    if (alloc_used() != h) { sys_exit(20); }
+    if (_bote_kept() != h) { sys_exit(20); }
     if (_truth == 1) {
         if (kv != 2) { sys_exit(10); }
         if (rp != 1) { sys_exit(11); }
@@ -234,14 +234,14 @@ while (round < 20000) {
         no = no + 1;
     }
     var c0 = _calls;
-    var hc = alloc_used();
+    var hc = _bote_kept();
     var resp = codec_process_message_a(bote_req_begin(), _buf, d, 0);
     var refused = 0;
     if (strstr(resp, "a key named twice") >= 0) { refused = 1; }
     if (refused != _truth) { sys_exit(12); }
     if (_truth == 1) {
         if (_calls != c0) { sys_exit(12); }
-        if (alloc_used() != hc) { sys_exit(20); }
+        if (_bote_kept() != hc) { sys_exit(20); }
     } elif (_calls != c0 + 1) { sys_exit(12); }
     round = round + 1;
 }

@@ -319,10 +319,10 @@ fn main() {
     var lmm = _msg("tools/list", "", 1);
     codec_process_message_a(bote_req_begin(), lml, ld, 0);
     codec_process_message_a(bote_req_begin(), lmm, ld, 0);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     li = 0;
     while (li < 10) { codec_process_message_a(bote_req_begin(), lml, ld, 0); codec_process_message_a(bote_req_begin(), lmm, ld, 0); li = li + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: a list of forty 4 KB inputSchemas, on both revisions, keeps nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: a list of forty 4 KB inputSchemas, on both revisions, keeps nothing");
     # A ramp: lists of 1 to 40 tools of 1 KB each, a little larger every time.
     var rds = vec_new();
     var rk = 1;
@@ -344,14 +344,14 @@ fn main() {
         vec_push(rds, rd);
         rk = rk + 1;
     }
-    var h1 = alloc_used();
+    var h1 = _bote_kept();
     var ri = 0;
     while (ri < 40) { codec_process_message_a(bote_req_begin(), lml, vec_get(rds, ri), 0); ri = ri + 1; }
-    assert(alloc_used() - h1 < 1048576, "heap: forty lists, each a kilobyte larger, keep under 1 MB");
-    var h2 = alloc_used();
+    assert(_bote_kept() - h1 < 1048576, "heap: forty lists, each a kilobyte larger, keep under 1 MB");
+    var h2 = _bote_kept();
     ri = 0;
     while (ri < 40) { codec_process_message_a(bote_req_begin(), lml, vec_get(rds, ri), 0); ri = ri + 1; }
-    assert_eq(alloc_used() - h2, 0, "heap: ...and the same forty again keep nothing");
+    assert_eq(_bote_kept() - h2, 0, "heap: ...and the same forty again keep nothing");
 
     # ---- From the review of 3.8.3 (3.8.4) ----
     # A definition registered again is judged by the schema it is listed with.

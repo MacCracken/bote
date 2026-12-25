@@ -1,0 +1,14 @@
+# The clock for a bound on how long a computation takes: the processor time the calling thread
+# has used, in nanoseconds. On a wall clock a machine with more to run than processors fails
+# such a bound, by the time the thread spent waiting for one. agnos has no such clock.
+var TEST_CLOCK_THREAD_CPUTIME = 3;   # CLOCK_THREAD_CPUTIME_ID, on both Linux arches
+
+fn _cpu_ns() {
+    #ifndef CYRIUS_TARGET_AGNOS
+    var ts[16];
+    if (sys_clock_gettime(TEST_CLOCK_THREAD_CPUTIME, &ts) == 0) {
+        return load64(&ts) * 1000000000 + load64(&ts + 8);
+    }
+    #endif
+    return clock_now_ns();
+}

@@ -60,40 +60,17 @@ var BOTE_JWT_RSA_MAX = 512;
 # The largest JWKS file a binary will read.
 var BOTE_JWKS_MAX = 1048576;
 
-fn _jwt_b64u_val(c) {
-    if (c >= 65 && c <= 90) { return c - 65; }
-    if (c >= 97 && c <= 122) { return c - 71; }
-    if (c >= 48 && c <= 57) { return c + 4; }
-    if (c == 45) { return 62; }
-    if (c == 95) { return 63; }
-    return 0 - 1;
-}
-
 # The base64url text enc[0, elen) decoded onto `a`, NUL-terminated, its length in
-# *out_len_p, or 0 when it is anything but what RFC 7515 §2 writes. Not bayan's decoder:
-# that keeps its output on the heap, and a forged token is a client's bytes.
+# *out_len_p, or 0 when it is anything but what RFC 7515 §2 writes: that is bayan's
+# canonical base64url without the padding bayan also takes.
 fn _jwt_b64u_a(a, enc, elen, out_len_p) {
-    if (enc == 0 || elen <= 0 || elen % 4 == 1) { return 0; }
-    var out = alloc_via(a, (elen / 4) * 3 + 4);
-    var acc = 0;
-    var bits = 0;
-    var o = 0;
-    var i = 0;
-    while (i < elen) {
-        var v = _jwt_b64u_val(load8(enc + i));
-        if (v < 0) { return 0; }
-        acc = ((acc << 6) | v) & 0xFFFFFF;
-        bits = bits + 6;
-        if (bits >= 8) {
-            bits = bits - 8;
-            store8(out + o, (acc >> bits) & 255);
-            o = o + 1;
-        }
-        i = i + 1;
-    }
-    if ((acc & ((1 << bits) - 1)) != 0) { return 0; }
-    store8(out + o, 0);
-    store64(out_len_p, o);
+    if (enc == 0 || elen <= 0 || load8(enc + elen - 1) == 61) { return 0; }
+    var cap = (elen / 4) * 3 + 3;
+    var out = alloc_via(a, cap + 1);
+    var n = bayan_base64url_decode_into(enc, elen, out, cap);
+    if (n < 0) { return 0; }
+    store8(out + n, 0);
+    store64(out_len_p, n);
     return out;
 }
 
@@ -337,23 +314,27 @@ fn _jwt_key_new_a(a, alg, kid, material, len, exp) {
     return k;
 }
 
-# A copy of the key `k` on the heap, its parts with it: it outlives the message.
+# A copy of the key `k` that outlives the message, or 0 (_bote_keep, 3.9.0): one block, its
+# parts after its five words.
 fn _jwt_key_keep(k) {
     var len = _jwt_key_len(k);
-    var material = alloc(len);
-    memcpy(material, _jwt_key_pub(k), len);
-    var e = 0;
+    var kl = 0;
+    if (_jwt_key_kid(k) != 0) { kl = strlen(_jwt_key_kid(k)) + 1; }
+    var c = _bote_keep(40 + len + 3 + kl);
+    if (c == 0) { return 0; }
+    store64(c, _jwt_key_alg(k));
+    store64(c + 16, c + 40);
+    store64(c + 24, len);
+    memcpy(c + 40, _jwt_key_pub(k), len);
     if (_jwt_key_exp(k) != 0) {
-        e = alloc(3);
-        memcpy(e, _jwt_key_exp(k), 3);
+        store64(c + 32, c + 40 + len);
+        memcpy(c + 40 + len, _jwt_key_exp(k), 3);
     }
-    var kid = 0;
-    if (_jwt_key_kid(k) != 0) {
-        var kl = strlen(_jwt_key_kid(k));
-        kid = alloc(kl + 1);
-        memcpy(kid, _jwt_key_kid(k), kl + 1);
+    if (kl > 0) {
+        store64(c + 8, c + 43 + len);
+        memcpy(c + 43 + len, _jwt_key_kid(k), kl);
     }
-    return _jwt_key_new_a(default_alloc(), _jwt_key_alg(k), kid, material, len, e);
+    return c;
 }
 
 # 1 when the keys `k` and `j` verify the same tokens: the same algorithm, kid and
@@ -388,7 +369,7 @@ fn _jwt_keys_in(keys, others) {
 
 # 1 when the two vecs hold the same keys, in any order (3.7.0): they verify the same tokens.
 # Compared in order, a server that serves its set in another order each time made every
-# fetch a change, each one a heap copy of the keys kept for good and an emptied cache.
+# fetch a change, each one a copy of the keys kept for good and an emptied cache.
 fn _jwt_keys_same(old, fresh) {
     if (old == 0) { return 0; }
     if (_jwt_keys_in(old, fresh) == 0) { return 0; }
@@ -429,11 +410,7 @@ fn _jwk_rsa_key_a(a, jwk, kid) {
 
 # 1 when the 64 bytes Qx || Qy are a point on P-256. sigil asks on every verify too, and
 # this says so once, at startup, and not as every token failing.
-# sigil's curve check makes what it needs itself. This called _ecv_init too, the verify's
-# tables, which outside a scope of sigil's takes one of its crypto lanes for the rest of the
-# calling thread's life (sigil 3.13.14): the main thread loading keys at startup kept a lane
-# no worker could have, and a worker that refreshed the keys and exited kept one for good
-# (3.7.2). The verify's tables are _jwt_p256_warm's.
+# sigil's curve check makes what it needs itself. The verify's tables are _jwt_p256_warm's.
 fn _jwt_on_curve(q) {
     var x[32];
     var y[32];
@@ -444,8 +421,8 @@ fn _jwt_on_curve(q) {
 
 # sigil's P-256 tables, built on the thread that takes the first EC key (3.7.1): a fetch
 # forked while another thread builds one would leave the child waiting on its claim. Once
-# for the process: each build is a sign and a verify, 13 ms, and it ran for every EC key of
-# every set that changed (3.7.2). sigil's sign and verify open their own lane scopes.
+# for the process: each build is a sign and a verify, and it ran for every EC key of every
+# set that changed (3.7.2).
 var _jwt_p256_warmed = 0;
 var _jwt_p256_warm_fp = &ecdsa_p256_warm;   # what builds them; a test counts the builds
 
@@ -740,7 +717,7 @@ fn _jwt_cache_slot(s, digest) {
 # A token is remembered only when there is room: with none, it is verified again next time.
 fn _jwt_cache_put(s, digest, payload, plen) {
     if (load64(s + 48) == 0) {
-        var t = alloc(load64(s + 40) * BOTE_JWT_SLOT_BYTES);
+        var t = _bote_keep(load64(s + 40) * BOTE_JWT_SLOT_BYTES);
         if (t == 0) { return 0; }
         store64(s + 48, t);
     }
@@ -906,12 +883,6 @@ fn jwt_secret_refresh(s) {
 # the gate allows. 1 when it gave a set, which is then worth a second pick.
 fn _jwt_refetch_for_kid(s, header, hlen) {
     if (load64(s + 72) == 0) { return 0; }
-    # On agnos a fetch runs in this process (src/fetch.cyr), and what sandhi's client
-    # allocates stays: a client must not be able to make one by naming a kid (3.7.0). The
-    # timer still refreshes there.
-    #ifdef CYRIUS_TARGET_AGNOS
-    return 0;
-    #endif
     if (_jwt_str_field_eq(header, hlen, "alg", "RS256") == 0 && _jwt_str_field_eq(header, hlen, "alg", "ES256") == 0) { return 0; }
     var now = _jwt_now();
     if (now == 0 || _jwt_take(s, now) == 0) { return 0; }
@@ -975,9 +946,9 @@ fn jwt_secret_from_jwks(json) {
 
 # Give `s` the public keys of the JWK Set `json` (3.6.6): 0, or why not, with the keys it
 # had kept. The set is read on the request arena and compared with the keys in use, and
-# only a set that differs is kept, on the heap, which forgets every token judged under the
-# old one: a key that left the set must not go on passing tokens from the cache. A handle
-# with an HS256 secret takes no keys.
+# only a set that differs is kept, on the freelist (_bote_keep), which forgets every token
+# judged under the old one: a key that left the set must not go on passing tokens from the
+# cache. A handle with an HS256 secret takes no keys.
 fn jwt_secret_set_jwks(s, json) {
     var changed[8];
     return _jwt_set_jwks(s, json, &changed);
@@ -998,12 +969,20 @@ fn _jwt_set_jwks(s, json, changed_out) {
         i = i + 1;
     }
     if (_jwt_keys_same(jwt_secret_keys(s), fresh) == 1) { return 0; }
-    var kept = vec_new();
     var ec = 0;
     i = 0;
     while (i < vec_len(fresh)) {
-        vec_push(kept, _jwt_key_keep(vec_get(fresh, i)));
-        if (_jwt_key_alg(vec_get(fresh, i)) == BOTE_JWT_ES256) { ec = 1; }
+        var kk = _jwt_key_keep(vec_get(fresh, i));
+        if (kk == 0) { return "there is no memory for the keys"; }
+        vec_set(fresh, i, kk);
+        if (_jwt_key_alg(kk) == BOTE_JWT_ES256) { ec = 1; }
+        i = i + 1;
+    }
+    var keep = fl_allocator();
+    var kept = vec_new_a(keep);
+    i = 0;
+    while (i < vec_len(fresh)) {
+        if (kept == 0 || vec_push_a(keep, kept, vec_get(fresh, i)) != 0) { return "there is no memory for the keys"; }
         i = i + 1;
     }
     if (ec == 1) { _jwt_p256_warm(); }

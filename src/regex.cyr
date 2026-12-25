@@ -17,9 +17,9 @@
 # backreferences, lookahead and lookbehind, `\p{...}` and `\P{...}`, inline modifiers, a
 # named group whose name is not ASCII, and a program past BOTE_RX_MAX_INSNS steps.
 #
-# lib/regex.cyr is not used: it matches bytes, not code points, so `^.{3}$` refuses "été";
-# its compile and match state are globals, which worker threads would share; and every match
-# allocates on the heap, which a request must not keep.
+# lib/regex.cyr is not used: its syntax is not JavaScript's (`\u00e9` is a `u` and four
+# characters there, and an escape nobody defined is no error), and a search has no budget
+# to charge.
 
 enum BoteRxOp {
     BOTE_RX_CHAR = 1;

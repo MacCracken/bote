@@ -409,14 +409,16 @@ fn _fk_child_fl(ctx, r) {
     return 0;
 }
 
-# How many of `n` fetches of `fp` came back with `want`.
+# `n` children of `fp`, one after another, up to the first that does not answer `want`: how
+# many did.
 fn _fk_rounds(fp, want, n) {
     var ok = 0;
     var i = 0;
     while (i < n) {
         bote_req_begin();
         var cur[24];
-        if (bote_fetch_in_child(fp, 0, 4096, 3000, &cur) == 1 && bote_fetch_int(&cur) == want) { ok = ok + 1; }
+        if (bote_fetch_in_child(fp, 0, 4096, FK_DEADLINE_MS, &cur) != 1 || bote_fetch_int(&cur) != want) { return ok; }
+        ok = ok + 1;
         i = i + 1;
     }
     return ok;
@@ -571,6 +573,10 @@ fn _lb_run(i) {
     return _lb_walker(i);
 }
 
+# How long a child has to answer: only one that is stuck on a lock takes this long. A fork of
+# this process, copied under qemu-aarch64 on a busy machine, took 7.5 s.
+var FK_DEADLINE_MS = 60000;
+
 # Children forked from six threads at once, each answering with its own number.
 var _fc_ok = 0;
 var _fc_bad = 0;
@@ -589,10 +595,11 @@ fn _fc_worker(i) {
         bote_req_begin();
         var cur[24];
         var want = i * 1000 + k;
-        if (bote_fetch_in_child(&_fc_child, want, 64, 5000, &cur) == 1 && bote_fetch_int(&cur) == want && bote_fetch_why() == 0) {
+        if (bote_fetch_in_child(&_fc_child, want, 64, FK_DEADLINE_MS, &cur) == 1 && bote_fetch_int(&cur) == want && bote_fetch_why() == 0) {
             atomic_fetch_add(&_fc_ok, 1);
         } else {
             atomic_fetch_add(&_fc_bad, 1);
+            return 0;
         }
         k = k + 1;
     }
@@ -1137,24 +1144,24 @@ fn main() {
     var dr_get = _cat3("GET /mcp HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\nMCP-Session-Id: ", dr_sid, "\r\n\r\n");
     _sh_run(dr_get, dr_rbuf, dr_rcv);
     assert(_has(dr_rcv, "id: evt-39") == 1, "drain: a GET sends what is pending");
-    var dr_at = alloc_used();
+    var dr_at = _bote_kept();
     dr_i = 0;
     while (dr_i < 20) {
         _sh_run(dr_get, dr_rbuf, dr_rcv);
         dr_i = dr_i + 1;
     }
-    assert_eq(alloc_used() - dr_at, 0, "drain heap: twenty GETs of forty events keep nothing");
+    assert_eq(_bote_kept() - dr_at, 0, "drain heap: twenty GETs of forty events keep nothing");
     var dr_post = _cat3("POST /mcp HTTP/1.1\r\nHost: x\r\nAccept: application/json, text/event-stream\r\nMCP-Session-Id: ", dr_sid,
       "\r\nContent-Length: 40\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}");
     _sh_run(dr_post, dr_rbuf, dr_rcv);
     assert(_has(dr_rcv, "text/event-stream") == 1 && _has(dr_rcv, "id: evt-39") == 1, "drain: a POST carries them too");
-    dr_at = alloc_used();
+    dr_at = _bote_kept();
     dr_i = 0;
     while (dr_i < 20) {
         _sh_run(dr_post, dr_rbuf, dr_rcv);
         dr_i = dr_i + 1;
     }
-    assert_eq(alloc_used() - dr_at, 0, "drain heap: twenty POSTs carrying them keep nothing");
+    assert_eq(_bote_kept() - dr_at, 0, "drain heap: twenty POSTs carrying them keep nothing");
 
     # ---------------- bote's own tools on threads (3.7.1) ----------------
     _ft_files = alloc(4 * 8);

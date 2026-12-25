@@ -38,23 +38,17 @@
 # The lock on libro's chains (3.7.1). libro locks nothing, and on a threaded server this
 # sink appends to a chain from one worker while a libro tool (src/libro_tools.cyr) walks it
 # from another, so both take this. One for every chain: they are few, and appends are short.
-# Taken only once threads are running, and made the first time it is, by compare-and-swap.
+# Taken only once threads are running. The mutex is this word: 0 is an unlocked one on every
+# backend of lib/sync.cyr.
 var _bote_libro_mtx = 0;
 
-fn _bote_libro_mutex() {
-    var m = atomic_load(&_bote_libro_mtx);
-    if (m != 0) { return m; }
-    atomic_cas(&_bote_libro_mtx, 0, mutex_new());
-    return atomic_load(&_bote_libro_mtx);
-}
-
 fn bote_libro_lock() {
-    if (_threads_active != 0) { mutex_lock(_bote_libro_mutex()); }
+    if (_threads_active != 0) { mutex_lock(&_bote_libro_mtx); }
     return 0;
 }
 
 fn bote_libro_unlock() {
-    if (_threads_active != 0) { mutex_unlock(_bote_libro_mutex()); }
+    if (_threads_active != 0) { mutex_unlock(&_bote_libro_mtx); }
     return 0;
 }
 

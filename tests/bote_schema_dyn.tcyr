@@ -334,25 +334,25 @@ fn main() {
     # ---- the heap and the arena ----
     var hm = _call_msg("t_args", "{\"child\":{\"child\":{\"child\":{\"n\":\"x\"}}}}", 1);
     codec_process_message_a(bote_req_begin(), hm, d, 0);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     var hi = 0;
     while (hi < 50) { codec_process_message_a(bote_req_begin(), hm, d, 0); hi = hi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: fifty calls refused through a $dynamicRef keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: fifty calls refused through a $dynamicRef keep nothing");
     var tp = parse_property("{\"$dynamicAnchor\":\"s\",\"type\":[\"array\",\"integer\"],\"items\":{\"$dynamicRef\":\"#s\"}}");
     var tv = _cat3(_rep_s("[", 60), "\"x\"", _rep_s("]", 60));
     _sch_check_value_a(default_alloc(), tp, "v", tv);
-    var h1 = alloc_used();
+    var h1 = _bote_kept();
     hi = 0;
     while (hi < 20) { _sch_check_value_a(default_alloc(), tp, "v", tv); hi = hi + 1; }
-    assert(alloc_used() - h1 < 20 * 512, "heap: handed the heap, a refusal sixty down keeps only its answer");
+    assert(_bote_kept() - h1 < 20 * 512, "heap: handed the heap, a refusal sixty down keeps only its answer");
     var fa = bote_req_arena_new();
     var fb = bote_req_arena_bytes(fa);
     _sch_check_value_a(fa, tp, "v", _cat3(_rep_s("[", 60), "1", _rep_s("]", 60)));
     assert_eq(bote_req_arena_bytes(fa), fb, "arena: sixty levels judged within the arena's first chunk");
-    var gh = alloc_used();
+    var gh = _bote_kept();
     hi = 0;
     while (hi < 20) { _why("{\"$dynamicAnchor\":\"s\",\"properties\":{\"a\":{\"$dynamicRef\":\"#t\"}}}"); hi = hi + 1; }
-    assert(alloc_used() - gh < 20 * 65536, "heap: registration's refusal of a $dynamicRef keeps under 64 KB a time");
+    assert(_bote_kept() - gh < 20 * 65536, "heap: registration's refusal of a $dynamicRef keeps under 64 KB a time");
 
     return assert_summary();
 }

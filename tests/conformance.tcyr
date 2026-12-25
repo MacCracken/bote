@@ -911,7 +911,7 @@ fn main() {
     codec_process_message_a(bote_req_begin(), disc_msg, md, 0);
     codec_process_message_a(bote_req_begin(), list_msg, md, 0);
     codec_process_message_a(bote_req_begin(), bad_msg, md, 0);
-    var used0 = alloc_used();
+    var used0 = _bote_kept();
     var mi = 0;
     while (mi < 100) {
         codec_process_message_a(bote_req_begin(), disc_msg, md, 0);
@@ -919,7 +919,7 @@ fn main() {
         codec_process_message_a(bote_req_begin(), bad_msg, md, 0);
         mi = mi + 1;
     }
-    assert_eq(alloc_used() - used0, 0, "M60 discover, a modern list and a -32022 leave no heap");
+    assert_eq(_bote_kept() - used0, 0, "M60 discover, a modern list and a -32022 leave no heap");
 
     # =========================================================================
     # Every response above, checked on its own

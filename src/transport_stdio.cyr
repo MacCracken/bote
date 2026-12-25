@@ -1,12 +1,27 @@
 # bote::transport::stdio — line-oriented JSON-RPC over stdin/stdout
 # Mirrors rust-old/src/transport/stdio.rs; (3.7.3) listen through a ListenLine
 
-# Buffer for in-flight stdin data (large enough for any reasonable JSON-RPC line).
-# Heap-allocated to avoid the cyrius static-buffer size limit.
+# The longest line stdio takes, its newline included, in bytes. A longer one is answered with
+# -32700 and skipped.
 var STDIO_BUF_SIZE = 131072;
-var _stdio_buf = 0;
+
+# Take lines of up to `n` bytes (3.9.0): the limit in force, which stays what it was when `n`
+# is below 1. Set before transport_stdio_run. The buffer grows to it only for a line that needs
+# it (bote_line_buf_ready, src/conn.cyr).
+fn transport_stdio_with_max_line(n) {
+    if (n > 0) { STDIO_BUF_SIZE = n; }
+    return STDIO_BUF_SIZE;
+}
+
+# What has come from stdin and is not served yet: the line buffer, the bytes in it, and how
+# many of them, from its start, are known to hold no newline.
+var _stdio_line[2];
 var _stdio_buf_len = 0;
+var _stdio_scanned = 0;
 var _stdio_out = 1;
+
+# The buffer's byte `off`. It moves when it grows, so nothing keeps this between messages.
+fn _stdio_at(off) { return load64(&_stdio_line) + off; }
 
 # `subscriptions/listen` over this connection (3.7.3): a ListenLine (src/listen.cyr), or 0,
 # when the method is not found. Set before transport_stdio_run. While it is set the loop
@@ -56,15 +71,15 @@ fn _stdio_cancelled(ctx, a, id) {
         _stdio_seen = _stdio_from;
         _stdio_seen_id = id;
     }
-    var room = STDIO_BUF_SIZE - _stdio_buf_len;
+    var room = load64(&_stdio_line + 8) - _stdio_buf_len;
     if (room > 0 && _stdio_eof == 0 && bote_conn_readable(_stdio_in) == 1) {
-        var n = sys_read(_stdio_in, _stdio_buf + _stdio_buf_len, room);
+        var n = sys_read(_stdio_in, _stdio_at(_stdio_buf_len), room);
         if (n > 0) { _stdio_buf_len = _stdio_buf_len + n; }
         elif (n == 0) { _stdio_eof = 1; }
     }
     if (_stdio_seen < _stdio_from) { _stdio_seen = _stdio_from; }
     var done[8];
-    var hit = codec_lines_cancel_a(a, _stdio_buf + _stdio_seen, _stdio_buf_len - _stdio_seen, id, &done);
+    var hit = codec_lines_cancel_a(a, _stdio_at(_stdio_seen), _stdio_buf_len - _stdio_seen, id, &done);
     _stdio_seen = _stdio_seen + load64(&done);
     return hit;
 }
@@ -80,45 +95,45 @@ fn _stdio_begin(from) {
     return a;
 }
 
+# The state of a connection's start: 1, or 0 when there is no memory for the buffer.
 fn _stdio_init() {
-    if (_stdio_buf == 0) {
-        _stdio_buf = alloc(STDIO_BUF_SIZE);
-    }
     _stdio_buf_len = 0;
+    _stdio_scanned = 0;
     _stdio_eof = 0;
-    return 0;
+    return bote_line_buf_ready(&_stdio_line, STDIO_BUF_SIZE);
 }
 
 # Process all complete (newline-terminated) lines in the stdio buffer.
-# Returns 0 if no lines processed; 1 if at least one line was dispatched.
+# Returns 0 if no lines processed; 1 if at least one line was dispatched; -1 once stdout has
+# gone. What a cancellation check reads in while a line is served is served in the same pass.
 fn _stdio_process_lines(dispatcher) {
     var processed = 0;
-    var scanned = 0;
     var line_start = 0;
+    var scanned = _stdio_scanned;
     while (scanned < _stdio_buf_len) {
-        if (load8(_stdio_buf + scanned) == 10) {
+        var le = codec_line_end(_stdio_at(scanned), _stdio_buf_len - scanned);
+        if (le < 0) {
+            scanned = _stdio_buf_len;
+        } else {
+            scanned = scanned + le;
             # Replace newline with NUL → cstr
-            var line_len = scanned - line_start;
-            store8(_stdio_buf + scanned, 0);
-            if (line_len > 0) {
-                var line_ptr = _stdio_buf + line_start;
-                var resp = codec_process_message_a(_stdio_begin(scanned + 1), line_ptr, dispatcher, 0);
+            store8(_stdio_at(scanned - 1), 0);
+            if (scanned - 1 > line_start) {
+                var resp = codec_process_message_a(_stdio_begin(scanned), _stdio_at(line_start), dispatcher, 0);
                 if (resp != 0 && _stdio_listen_write(_stdio_out, resp) < 0) { return 0 - 1; }
                 if (bote_listen_line_broken(_stdio_listen) == 1) { return 0 - 1; }
                 processed = 1;
             }
-            line_start = scanned + 1;
+            line_start = scanned;
         }
-        scanned = scanned + 1;
     }
     # Shift leftover (partial line) to start of buffer
     if (line_start > 0) {
         var leftover = _stdio_buf_len - line_start;
-        if (leftover > 0) {
-            memcpy(_stdio_buf, _stdio_buf + line_start, leftover);
-        }
+        if (leftover > 0) { memmove(_stdio_at(0), _stdio_at(line_start), leftover); }
         _stdio_buf_len = leftover;
     }
+    _stdio_scanned = _stdio_buf_len;
     return processed;
 }
 
@@ -129,7 +144,10 @@ fn transport_stdio_run(dispatcher) { return _stdio_serve(dispatcher, 0, 1); }
 # The loop over `in_fd` and `out_fd`, the connection's two ends.
 fn _stdio_serve(dispatcher, in_fd, out_fd) {
     signal_ignore(BOTE_SIGPIPE);
-    _stdio_init();
+    if (_stdio_init() == 0) {
+        bote_log_error("stdio: no memory for the read buffer");
+        return 1;
+    }
     _stdio_out = out_fd;
     _stdio_in = in_fd;
     bote_listen_line_attach(_stdio_listen, dispatcher, &_stdio_listen_write, out_fd);
@@ -141,35 +159,35 @@ fn _stdio_serve(dispatcher, in_fd, out_fd) {
 fn _stdio_loop(dispatcher, in_fd) {
     var skipping = 0;
     while (1 == 1) {
-        var space = STDIO_BUF_SIZE - _stdio_buf_len;
-        if (space <= 0) {
+        if (_stdio_buf_len >= load64(&_stdio_line + 8) && bote_line_buf_grow(&_stdio_line, _stdio_buf_len, STDIO_BUF_SIZE) == 0) {
             if (_stdio_listen_write(_stdio_out, codec_line_too_long()) < 0) { return _stdio_gone(); }
             skipping = 1;
             _stdio_buf_len = 0;
-            space = STDIO_BUF_SIZE;
+            _stdio_scanned = 0;
         }
+        var space = load64(&_stdio_line + 8) - _stdio_buf_len;
         # A client gone from stdout is gone. A cancellation check may have read the end.
         var n = 0;
         if (_stdio_eof == 0) {
             if (_stdio_listen != 0 && bote_listen_line_await(_stdio_listen, in_fd, 0) < 0) { return _stdio_gone(); }
-            n = sys_read(in_fd, _stdio_buf + _stdio_buf_len, space);
+            n = sys_read(in_fd, _stdio_at(_stdio_buf_len), space);
         }
         if (n <= 0) {
             # EOF — process any final line that lacks a trailing newline
             if (_stdio_buf_len > 0) {
-                store8(_stdio_buf + _stdio_buf_len, 0);
-                var resp = codec_process_message_a(_stdio_begin(_stdio_buf_len), _stdio_buf, dispatcher, 0);
+                store8(_stdio_at(_stdio_buf_len), 0);
+                var resp = codec_process_message_a(_stdio_begin(_stdio_buf_len), _stdio_at(0), dispatcher, 0);
                 if (resp != 0) { _stdio_listen_write(_stdio_out, resp); }
             }
             return 0;
         }
         if (skipping == 1) {
-            var at = _stdio_buf + _stdio_buf_len;
+            var at = _stdio_at(_stdio_buf_len);
             var le = codec_line_end(at, n);
             if (le < 0) { continue; }
             skipping = 0;
             n = n - le;
-            if (n > 0) { memcpy(at, at + le, n); }
+            if (n > 0) { memmove(at, at + le, n); }
         }
         _stdio_buf_len = _stdio_buf_len + n;
         if (_stdio_process_lines(dispatcher) < 0) { return _stdio_gone(); }

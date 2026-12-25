@@ -344,6 +344,17 @@ fn _await_open(h, n, ms) {
     return 1;
 }
 
+# 1 once the hub thread has taken `h`'s queue: nothing queued and no overflow (+112, +120),
+# within `ms`; else 0.
+fn _hub_taken(h, ms) {
+    var until = clock_now_ms() + ms;
+    while (clock_now_ms() < until) {
+        if (atomic_load(h + 112) == 0 && atomic_load(h + 120) == 0) { return 1; }
+        sleep_ms(1);
+    }
+    return 0;
+}
+
 # The notification `method` stamped for the stream `id`.
 fn _note(method, id) {
     var sb = str_builder_new();
@@ -366,7 +377,7 @@ fn _heap_per(kind, cfg, raw, h, open, c) {
     _cl_await(c, "acknowledged", 2000);
     _cl_close(c);
     _await_open(h, open, 2000);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < 10) {
         _cl_open(c, kind, cfg, raw, 0);
@@ -376,7 +387,7 @@ fn _heap_per(kind, cfg, raw, h, open, c) {
         _await_open(h, open, 2000);
         i = i + 1;
     }
-    return (alloc_used() - before) / 10;
+    return (_bote_kept() - before) / 10;
 }
 
 # Bytes a refused or completed listen leaves on the heap, read to its end.
@@ -384,7 +395,7 @@ fn _heap_done(kind, cfg, raw, c) {
     _cl_open(c, kind, cfg, raw, 0);
     _cl_eof(c, 2000);
     _cl_close(c);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < 10) {
         _cl_open(c, kind, cfg, raw, 0);
@@ -392,7 +403,7 @@ fn _heap_done(kind, cfg, raw, c) {
         _cl_close(c);
         i = i + 1;
     }
-    return (alloc_used() - before) / 10;
+    return (_bote_kept() - before) / 10;
 }
 
 # Resource updates from four threads at once (3.7.4).
@@ -1155,7 +1166,7 @@ fn main() {
     var hu_needle = _cat3("\"uri\":\"", hu_uri, "\"");
     dispatcher_resource_updated(d, hu_uri);
     _cl_await(ca, hu_needle, 2000);
-    var hu_before = alloc_used();
+    var hu_before = _bote_kept();
     var hu_got = 0;
     hui = 0;
     while (hui < 100) {
@@ -1166,7 +1177,7 @@ fn main() {
         hui = hui + 1;
     }
     assert_eq(hu_got, 100, "heap: every update delivered");
-    assert_eq((alloc_used() - hu_before) / 100, 0, "heap: an update to a stream keeps nothing");
+    assert_eq((_bote_kept() - hu_before) / 100, 0, "heap: an update to a stream keeps nothing");
     # Four threads at once.
     _hu_d = d;
     _hu_go = 0;
@@ -1182,6 +1193,9 @@ fn main() {
         thread_join(load64(hu_ts + hui * 8));
         hui = hui + 1;
     }
+    # An update that finds the queue overflowed is told as the URI the stream holds,
+    # `res://dir/`, so the last one waits for the hub thread to take the four threads'.
+    assert_eq(_hub_taken(h, 5000), 1, "threads: the hub thread takes four threads' updates");
     dispatcher_resource_updated(d, "res://dir/last");
     assert_eq(_cl_await(ca, "\"uri\":\"res://dir/last\"", 5000), 1, "threads: updates from four threads, and the last");
     assert_eq(_cl_ended(ca), 0, "threads: the stream still open");

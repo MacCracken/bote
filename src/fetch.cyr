@@ -1,24 +1,26 @@
 # bote::fetch — an outbound request, made in a child process (3.6.5).
 #
-# sandhi's HTTP client gives the TLS stack the global heap, not the arena it was handed, so
-# every https:// request keeps about 175 KB that nothing frees: 179,000 B per request,
-# measured on cyrius 6.7.18 (sandhi 1.13.7), and filed in sandhi's repository as
-# 2026-11-02-bote-tls-connect-keeps-each-connection-on-the-heap.md. Its DNS lookup has no
-# deadline either, so a lost reply holds the serving loop. bote makes the request in a
-# child: what the child allocates goes when it exits, and the parent stops waiting at a
-# deadline of its own and ends it. The child answers with a record, which the parent
-# reads onto the request arena.
+# A request made in this process holds the serving loop until it ends. For one made in a
+# child the parent stops waiting at a deadline of its own, asks meanwhile whether its client
+# has cancelled, and ends the child; a fault in what reads the reply ends the child and not
+# the server; and what the child allocates goes when it exits. The child answers with a
+# record, which the parent reads onto the request arena.
 #
 # A fork, a pipe and a reap cost about 145 µs, and a whole GET to a loopback server made
 # that way about 0.6 ms; a TLS handshake costs more.
 #
 # Fork copies the calling thread alone. A lock another thread held at that moment stays
-# held in the child, where nothing will let it go, so on a worker thread (3.7.0) the
-# allocators' locks are taken across the fork and let go on both sides: _bf_fork. The
-# reason a fetch failed is the calling thread's (bote_req_state).
+# held in the child, where nothing will let it go, so the allocators' locks are taken
+# across the fork and let go on both sides: lib/freelist.cyr's fork_safe. The reason a
+# fetch failed is the calling thread's (bote_req_state).
 #
 # On agnos the function runs in this process, as it did before: the target has no ppoll
-# and its waitpid takes other arguments.
+# and its waitpid takes other arguments. So a child's function takes its memory from the
+# request arena (bote_req_alloc), which the next message rewinds: a byte it took from the
+# heap would stay there for good. bote's three (web_fetch's, web_search's and a key set's)
+# keep nothing on the heap since 3.9.0. Through 3.8.15 a web_search with 37 KB of results
+# kept about 200 KB there, and a key set over https:// about 179 KB, nearly all of it
+# sandhi's connection.
 #
 # A record is what the child's function writes with bote_fetch_put_*, and the parent reads
 # back, in the same order, with bote_fetch_int and bote_fetch_str. Record (24 B): +0 data,
@@ -43,7 +45,7 @@ fn _bf_rec_new() {
     return r;
 }
 
-# Room for `n` more bytes. In the child, on its own heap, which goes with it.
+# Room for `n` more bytes, on the request arena as the record is.
 fn _bf_room(r, n) {
     var len = load64(r + 8);
     var cap = load64(r + 16);
@@ -165,22 +167,6 @@ fn _bf_read_all(fd, p, n, end, eof) {
     return 1;
 }
 
-# sys_fork, with the allocators' locks held across it once threads are running, so the
-# child gets them free: a thread that held one when the fork came would otherwise leave
-# the child's first allocation waiting for ever. These are lib/alloc.cyr's and
-# lib/freelist.cyr's own, which cyrius gives no hook for (filed in cyrius's repository as
-# 2026-11-02-bote-fork-needs-the-allocator-locks.md). Taken in the order neither
-# allocator ever nests them in.
-fn _bf_fork() {
-    if (_threads_active == 0) { return sys_fork(); }
-    _fl_lock_acquire();
-    _alloc_lock_acquire();
-    var pid = sys_fork();
-    _alloc_lock_release();
-    _fl_lock_release();
-    return pid;
-}
-
 # The child's side: run `fp(ctx, record)`, send the record, exit. Never returns. `ppid`
 # is the parent's pid from before the fork: one that died before the prctl took is a
 # parent the signal will never come from, so the child goes at once.
@@ -222,7 +208,7 @@ fn bote_fetch_in_child(fp, ctx, cap, deadline_ms, cur) {
     var rd = load32(&fds);
     var wr = load32(&fds + 4);
     var ppid = sys_getpid();
-    var pid = _bf_fork();
+    var pid = fork_safe();
     if (pid < 0) {
         sys_close(rd);
         sys_close(wr);

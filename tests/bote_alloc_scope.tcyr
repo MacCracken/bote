@@ -1,0 +1,457 @@
+# bote_alloc_scope.tcyr — what bote makes once and a later message reads, for the process, a
+# token handle, a session store, a session or a listen, made while an embedder's allocation
+# scope is open (alloc_push).
+#
+# Run: cyrius test tests/bote_alloc_scope.tcyr
+#
+# A scope routes every alloc() to an arena of the embedder's, which it rewinds when its own
+# work is done. A block bote keeps must not come from there: the next use would
+# read what the embedder has put in its place, or write over it. Each case runs in a child, so
+# that what it makes first is made inside the scope; the arena is then rewound and filled, and
+# bote used again. The answers must be right and the embedder's bytes untouched.
+
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/alloc.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/syscalls.cyr"
+include "lib/io.cyr"
+include "lib/hashmap.cyr"
+include "lib/bayan.cyr"
+include "lib/fnptr.cyr"
+include "lib/chrono.cyr"
+include "lib/tagged.cyr"
+include "lib/net.cyr"
+include "lib/async.cyr"
+include "lib/fdlopen.cyr"
+include "lib/tls.cyr"
+include "lib/sandhi.cyr"
+include "lib/freelist.cyr"
+include "lib/thread.cyr"
+include "lib/thread_local.cyr"  # sigil 3.7.14 TLS crypto_scratch — SIGILL guard
+include "lib/sakshi.cyr"
+include "lib/sigil.cyr"
+include "lib/patra.cyr"
+include "lib/libro.cyr"
+include "lib/majra.cyr"
+include "lib/assert.cyr"
+include "src/log.cyr"
+include "src/error.cyr"
+include "src/protocol.cyr"
+include "src/jsonx.cyr"
+include "src/regex.cyr"
+include "src/format.cyr"
+include "src/registry.cyr"
+include "src/prompts.cyr"
+include "src/resources.cyr"
+include "src/events.cyr"
+include "src/audit.cyr"
+include "src/audit_libro.cyr"
+include "src/events_majra.cyr"
+include "src/dispatch.cyr"
+include "src/codec.cyr"
+include "src/schema.cyr"
+include "src/stream.cyr"
+include "src/session.cyr"
+include "src/discovery.cyr"
+include "src/auth.cyr"
+include "src/jwt.cyr"
+include "tests/fixtures/jwt_vectors.cyr"
+include "src/conn.cyr"
+include "src/fetch.cyr"
+include "src/http_era.cyr"
+include "src/oauth_metadata.cyr"
+include "src/listen.cyr"
+include "src/transport_stdio.cyr"
+include "src/transport_http.cyr"
+include "src/transport_unix.cyr"
+include "src/bridge.cyr"
+include "src/transport_streamable.cyr"
+include "src/transport_ws.cyr"
+
+var AS_ARENA = 8388608;
+var _as_d = 0;       # a dispatcher made before any scope
+var _as_cfg = 0;     # a WebSocket config over it
+var _as_buf = 0;     # what a transport wrote
+var _as_js = 0;      # a token handle with the vectors' keys
+var _as_ks = 0;      # one that asks a source for them
+var _as_st = 0;      # a session store,
+var _as_sid = 0;     # a session of it,
+var _as_scfg = 0;    # and a streamable config over it
+var _as_line = 0;    # a listen line
+
+fn _as_echo(args, claims) { return "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}"; }
+
+# Each case is a child, which agnos's sys_waitpid does not wait for by this shape: there the
+# file only compiles.
+#ifndef CYRIUS_TARGET_AGNOS
+# 1 when child `pid` exits 0; 0 when it exits otherwise, a signal ends it, or it has not ended
+# in 30 s: a list whose links were written over can send a walk round for ever.
+fn _as_exit_ok(pid) {
+    var st[8];
+    store64(&st, 0);
+    var end = clock_now_ms() + 30000;
+    while (clock_now_ms() < end) {
+        if (sys_waitpid(pid, &st, 1) == pid) { return (load64(&st) & 0xFFFF) == 0; }
+        sleep_ms(2);
+    }
+    sys_kill(pid, 9);
+    sys_waitpid(pid, &st, 0);
+    return 0;
+}
+
+# In a child: `fp` once inside a scope, the scope closed and its arena rewound and filled, and
+# `fp` once more. `fp` answers 1 when what it read is right. 1 when both did and the arena
+# still holds what filled it.
+fn _as_case(fp) {
+    var pid = sys_fork();
+    if (pid != 0) { return _as_exit_ok(pid); }
+    var al = arena_allocator(AS_ARENA);
+    if (alloc_push(al) != 0) { sys_exit(2); }
+    var first = fncall0(fp);
+    alloc_pop();
+    if (first != 1) { sys_exit(3); }
+    reset_via(al);
+    var n = AS_ARENA - 64;
+    var p = alloc_via(al, n);
+    if (p == 0) { sys_exit(4); }
+    memset(p, 0x5A, n);
+    if (fncall0(fp) != 1) { sys_exit(5); }
+    var i = 0;
+    while (i < n) {
+        if (load64(p + i) != 0x5A5A5A5A5A5A5A5A) { sys_exit(6); }
+        i = i + 8;
+    }
+    sys_exit(0);
+    return 0;
+}
+
+# ---- the cases ----------------------------------------------------------------------
+
+# A block that lives in the scope, as an embedder's own do: this one must fail.
+var _as_own = 0;
+fn _as_stale() {
+    if (_as_own == 0) {
+        _as_own = alloc(16);
+        store64(_as_own, 7);
+    }
+    return load64(_as_own) == 7;
+}
+
+# The request arena: `n` bytes of it written and read back.
+fn _as_arena_n(n) {
+    var a = bote_req_begin();
+    var p = alloc_via(a, n);
+    if (p == 0) { return 0; }
+    memset(p, 0x31, n);
+    var q = alloc_via(a, 64);
+    memset(q, 0x32, 64);
+    if (load8(p) != 0x31 || load8(p + n - 1) != 0x31 || load8(q + 63) != 0x32) { return 0; }
+    return 1;
+}
+fn _as_arena() { return _as_arena_n(4000); }
+fn _as_arena_grown() { return _as_arena_n(300000); }
+
+# A definition registered, whose checks read the word lists and the kinds maps, and one refused.
+fn _as_registered() {
+    var schema = tool_schema_from_json("{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\",\"minimum\":1},\"u\":{\"type\":\"array\",\"uniqueItems\":true,\"items\":{\"type\":\"string\"}}},\"anyOf\":[{\"required\":[\"n\"]}],\"required\":[\"n\"]}");
+    if (registry_check_tool_def(tool_def_new("ok", "ok", schema)) != 0) { return 0; }
+    var bad = tool_schema_from_json("{\"type\":\"object\",\"anyOf\":[{\"properties\":{\"a\":{\"type\":\"string\",\"maxLength\":\"x\"}}}]}");
+    if (registry_check_tool_def(tool_def_new("bad", "bad", bad)) == 0) { return 0; }
+    # An x-mcp-header brings in the list of keywords one may not sit below.
+    var hdr = tool_schema_from_json("{\"type\":\"object\",\"properties\":{\"r\":{\"type\":\"string\",\"x-mcp-header\":\"Region\"}}}");
+    if (registry_check_tool_def(tool_def_new("hdr", "hdr", hdr)) != 0) { return 0; }
+    var deep = tool_schema_from_json("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"x-mcp-header\":\"Region\"}}}}");
+    return registry_check_tool_def(tool_def_new("deep", "deep", deep)) != 0;
+}
+
+# Arguments judged by the heap form, on the arena it keeps for that.
+fn _as_judged() {
+    var c = compiled_compile(tool_schema_from_json("{\"type\":\"object\",\"properties\":{\"u\":{\"type\":\"array\",\"uniqueItems\":true,\"items\":{\"type\":\"string\"}}}}"));
+    if (vec_len(compiled_validate(c, "{\"u\":[\"a\\n\",\"b\"]}")) != 0) { return 0; }
+    if (vec_len(compiled_validate(c, "{\"u\":[\"a\\n\",\"a\\n\"]}")) != 1) { return 0; }
+    return 1;
+}
+
+fn _as_has(hay, needle) { return strstr(hay, needle) >= 0; }
+
+# What was read from `fd` until its end, as a cstr.
+fn _as_read_all(fd) {
+    var got = 0;
+    var n = sys_read(fd, _as_buf, 65535);
+    while (n > 0) {
+        got = got + n;
+        n = sys_read(fd, _as_buf + got, 65535 - got);
+    }
+    store8(_as_buf + got, 0);
+    return _as_buf;
+}
+
+var AS_CALL = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+
+fn _as_answered(s) { return _as_has(s, "\"id\":1") & _as_has(s, "ok") & _as_has(s, "\"id\":2,\"result\":{}"); }
+
+# Two requests over stdio.
+fn _as_stdio() {
+    var i[16];
+    var o[16];
+    sys_pipe(&i);
+    sys_pipe(&o);
+    sys_write(load32(&i + 4), AS_CALL, strlen(AS_CALL));
+    sys_close(load32(&i + 4));
+    _stdio_serve(_as_d, load32(&i), load32(&o + 4));
+    sys_close(load32(&i));
+    sys_close(load32(&o + 4));
+    _as_read_all(load32(&o));
+    sys_close(load32(&o));
+    return _as_answered(_as_buf);
+}
+
+# The same over a Unix connection.
+fn _as_unix() {
+    var p[16];
+    sys_socketpair(1, 1, 0, &p);
+    sys_write(load32(&p + 4), AS_CALL, strlen(AS_CALL));
+    sock_shutdown(load32(&p + 4), 1);
+    _unix_serve_client(load32(&p), _as_d);
+    sys_close(load32(&p));
+    _as_read_all(load32(&p + 4));
+    sys_close(load32(&p + 4));
+    return _as_answered(_as_buf);
+}
+
+# A client's masked text frame of `msg` (under 126 bytes), the mask 0.
+fn _as_frame(fd, msg) {
+    var f[160];
+    var n = strlen(msg);
+    store8(&f, 0x81);
+    store8(&f + 1, 0x80 | n);
+    store32(&f + 2, 0);
+    memcpy(&f + 6, msg, n);
+    sys_write(fd, &f, n + 6);
+    return 0;
+}
+
+# A WebSocket connection with a token: the handshake, a call whose handler asks whether it is
+# cancelled, with a ping behind it, and the replies. The client says no more, and the server
+# ends the connection at its idle deadline: a client that hung up would have cancelled the call.
+fn _as_ask(args, claims) {
+    if (bote_cancelled() == 1) { return "{\"content\":[],\"isError\":true}"; }
+    return _as_echo(args, claims);
+}
+fn _as_token(token, ctx) { return token; }
+fn _as_ws() {
+    var p[16];
+    sys_socketpair(1, 1, 0, &p);
+    var fd = load32(&p + 4);
+    _as_frame(fd, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ask\"}}");
+    _as_frame(fd, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}");
+    var rq = "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n";
+    bote_req_begin();
+    _bote_ws_handler(_as_cfg, load32(&p), rq, strlen(rq));
+    sys_close(load32(&p));
+    _as_read_all(fd);
+    sys_close(fd);
+    # RFC 6455 §1.3's own example of the key and what answers it.
+    if (_as_has(_as_buf, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") == 0) { return 0; }
+    # Two text frames follow the head, and strstr stops at no byte of either's header.
+    return _as_answered(_as_buf);
+}
+
+# The buffer a GET without a session drains, which is empty.
+fn _as_resumption() {
+    _strm_init();
+    var a = bote_req_begin();
+    if (vec_len(resumption_buffer_events_after_a(a, _strm_resumption, "evt-1")) != 0) { return 0; }
+    if (resumption_buffer_len(_strm_resumption) != 0) { return 0; }
+    return resumption_buffer_max_size(_strm_resumption) == 1000;
+}
+
+# Tokens the handle remembers: the first is verified and stored, the next found.
+fn _as_remembered() {
+    bote_req_begin();
+    var hits = jwt_secret_cache_hits(_as_js);
+    if (auth_validator_jwt(JV_RS_GOOD, _as_js) == 0) { return 0; }
+    if (auth_validator_jwt(JV_RS_GOOD, _as_js) == 0) { return 0; }
+    return jwt_secret_cache_hits(_as_js) > hits;
+}
+
+# The keys a source gives when the first token comes, which every token after it is verified
+# with: the handle remembers none.
+fn _as_source(ctx, why_out) { return JV_JWKS; }
+fn _as_refreshed() {
+    bote_req_begin();
+    if (auth_validator_jwt(JV_RS_GOOD, _as_ks) == 0) { return 0; }
+    if (auth_validator_jwt(JV_ES_GOOD, _as_ks) == 0) { return 0; }
+    return vec_len(jwt_secret_keys(_as_ks)) > 1;
+}
+
+# A request of a session entered as in flight, and cancelled by its id.
+fn _as_inflight() {
+    bote_req_begin();
+    var sess = session_store_validate(_as_st, _as_sid);
+    var told[8];
+    store64(&told, 0);
+    var e = session_inflight_begin(_as_st, sess, "7", &told);
+    if (e != 0) { return 0; }
+    if (session_inflight_cancel(_as_st, sess, "7") != 1 || load64(&told) != 1) { return 0; }
+    session_inflight_end(_as_st, e);
+    return session_inflight_cancel(_as_st, sess, "7") == 0;
+}
+
+# A session's stream, made by its first GET: the second drains the change published between
+# them, with the first id of the session's own.
+var _as_gets = 0;
+fn _as_session_get() {
+    _as_gets = _as_gets + 1;
+    if (_as_gets == 2) { _strm_notify_publish(_as_st, TOPIC_TOOL_REGISTERED(), "{}"); }
+    var p[16];
+    sys_socketpair(1, 1, 0, &p);
+    var rq[512];
+    var n = strlen("GET /mcp HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\nMCP-Session-Id: ");
+    memcpy(&rq, "GET /mcp HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\nMCP-Session-Id: ", n);
+    memcpy(&rq + n, _as_sid, strlen(_as_sid));
+    n = n + strlen(_as_sid);
+    memcpy(&rq + n, "\r\n\r\n", 5);
+    _strm_handle(_as_scfg, load32(&p), &rq, n + 4);
+    sys_close(load32(&p));
+    _as_read_all(load32(&p + 4));
+    sys_close(load32(&p + 4));
+    if (_as_has(_as_buf, "HTTP/1.1 200") == 0) { return 0; }
+    var changed = _as_has(_as_buf, "id: evt-0") & _as_has(_as_buf, "notifications/tools/list_changed");
+    return changed == (_as_gets == 2);
+}
+
+# A listen with a URI on a line, the resource updated, and the listen cancelled.
+var _as_wrote = 0;
+fn _as_line_write(ctx, json) {
+    if (_as_has(json, "notifications/resources/updated") == 1 && _as_has(json, "res://a") == 1) { _as_wrote = _as_wrote + 1; }
+    return 0;
+}
+fn _as_listen() {
+    _as_wrote = 0;
+    codec_process_message_a(bote_listen_line_begin(_as_line), "{\"jsonrpc\":\"2.0\",\"id\":\"L\",\"method\":\"subscriptions/listen\",\"params\":{\"notifications\":{\"resourceSubscriptions\":[\"res://a\"]},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", _as_d, 0);
+    dispatcher_resource_updated(_as_d, "res://a");
+    bote_listen_line_deliver(_as_line);
+    codec_process_message_a(bote_listen_line_begin(_as_line), "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"L\"}}", _as_d, 0);
+    return _as_wrote == 1;
+}
+
+# On a worker: how much its request state and the lock on libro's chains take from the heap,
+# and from what bote keeps. A scope routes nothing once a thread runs, but alloc_reset() does
+# take the heap back.
+var _as_heap = 0;
+var _as_kept = 0;
+fn _as_worker(x) {
+    var heap = alloc_used();
+    var kept = _bote_kept();
+    bote_req_state();
+    bote_libro_lock();
+    bote_libro_unlock();
+    _as_heap = alloc_used() - heap;
+    _as_kept = _bote_kept() - kept;
+    return 0;
+}
+
+#endif
+
+fn main() {
+    alloc_init();
+    fl_init();
+    sakshi_set_level(SK_ERROR);
+    test_group("bote alloc scope");
+    #ifndef CYRIUS_TARGET_AGNOS
+    # These come first: registering a tool makes the lists the third case is about.
+    assert_eq(_as_case(&_as_stale), 0, "a block kept from inside the scope is found out");
+    assert_eq(_as_case(&_as_arena), 1, "the request arena, first used inside a scope");
+    assert_eq(_as_case(&_as_arena_grown), 1, "...and grown inside one");
+    assert_eq(_as_case(&_as_registered), 1, "registration's word lists and kinds maps");
+    assert_eq(_as_case(&_as_judged), 1, "the arena the heap forms judge on");
+
+    _as_buf = alloc(65536);
+    var reg = tool_registry_new();
+    registry_register(reg, tool_def_new("echo", "echo", tool_schema_from_json("{\"type\":\"object\"}")));
+    registry_register(reg, tool_def_new("ask", "ask", tool_schema_from_json("{\"type\":\"object\"}")));
+    _as_d = dispatcher_new(reg);
+    dispatcher_handle(_as_d, "echo", &_as_echo);
+    dispatcher_handle(_as_d, "ask", &_as_ask);
+    _as_cfg = ws_config_new("/mcp", INADDR_ANY(), 0);
+    ws_config_with_bearer_validator(_as_cfg, &_as_token, 0);
+    ws_config_with_idle_ms(_as_cfg, 200);
+    store64(_as_cfg + 40, _as_d);
+    assert_eq(_as_case(&_as_stdio), 1, "stdio's line buffer");
+    assert_eq(_as_case(&_as_unix), 1, "the Unix transport's");
+    assert_eq(_as_case(&_as_ws), 1, "a WebSocket's frame, token and queue buffers");
+    assert_eq(_as_case(&_as_resumption), 1, "streamable's resumption buffer");
+
+    # What a message makes in something of the embedder's own, made before the scope.
+    _as_ks = jwt_secret_new(0);
+    jwt_secret_with_audience(_as_ks, JV_AUD);
+    jwt_secret_with_cache(_as_ks, 0);
+    jwt_secret_with_key_source(_as_ks, &_as_source, 0, 600);
+    assert_eq(_as_case(&_as_refreshed), 1, "the keys a source gives");
+    _as_js = jwt_secret_from_jwks(JV_JWKS);
+    jwt_secret_with_audience(_as_js, JV_AUD);
+    assert_eq(_as_case(&_as_remembered), 1, "the tokens a handle remembers");
+    _as_st = session_store_default();
+    _as_sid = session_store_create(_as_st, "2025-11-25");
+    _as_scfg = streamable_config_new("/mcp", 0, 0);
+    streamable_config_with_session_store(_as_scfg, _as_st);
+    store64(_as_scfg + 56, _as_d);
+    assert_eq(_as_case(&_as_inflight), 1, "a store's requests in flight");
+    assert_eq(_as_case(&_as_session_get), 1, "a session's stream");
+    dispatcher_register_resource(_as_d, resource_def_new("res://a", "a", "a", "text/plain"), &_as_echo);
+    _as_line = bote_listen_line_new(4);
+    bote_listen_line_attach(_as_line, _as_d, &_as_line_write, 0);
+    dispatcher_set_events(_as_d, bote_listen_sink(_as_line, 0));
+    assert_eq(_as_case(&_as_listen), 1, "the resources a listen names");
+
+    # The arena made before the scope and grown inside it.
+    bote_req_begin();
+    assert_eq(_as_case(&_as_arena_grown), 1, "a chunk added to the request arena inside a scope");
+
+    # alloc_reset() rewinds the heap itself: the request arena is still bote's.
+    bote_req_begin();
+    var pid = sys_fork();
+    if (pid == 0) {
+        alloc_reset();
+        var p = alloc(1000000);
+        memset(p, 0x5A, 1000000);
+        if (_as_arena_n(4000) != 1) { sys_exit(1); }
+        var i = 0;
+        while (i < 1000000) {
+            if (load64(p + i) != 0x5A5A5A5A5A5A5A5A) { sys_exit(2); }
+            i = i + 8;
+        }
+        sys_exit(0);
+    }
+    assert_eq(_as_exit_ok(pid), 1, "the request arena outlives alloc_reset");
+
+    # What a message leaves for a later one is zeroed, in a block that held something before,
+    # and counted.
+    var used = fl_alloc(1000);
+    memset(used, 0x5A, 1000);
+    fl_free(used);
+    var kept = _bote_kept();
+    var k = _bote_keep(1000);
+    var dirty = 0;
+    var ki = 0;
+    while (ki < 1000) {
+        if (load8(k + ki) != 0) { dirty = dirty + 1; }
+        ki = ki + 1;
+    }
+    assert(k == used && dirty == 0, "a block kept is zeroed, though another used it before");
+    assert_eq(_bote_kept() - kept, 1000, "...and counted");
+
+    # Last, because no scope routes once a thread has run.
+    assert_eq(bote_conn_arm(), 0, "a request state for each thread");
+    thread_join(thread_create(&_as_worker, 0));
+    assert_eq(_as_heap, 0, "a worker's request state and the lock on libro's chains are not the heap's");
+    assert_eq(_as_kept, BOTE_REQ_STATE_BYTES, "...and bote counts the state among what it keeps");
+    #endif
+    return assert_summary();
+}
+
+fn _entry() { var r = main(); sys_exit(r); }
+_entry();

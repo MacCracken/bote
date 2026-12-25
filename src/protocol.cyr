@@ -214,21 +214,48 @@ fn bote_reg_write_end() {
     return 0;
 }
 
-# The arena itself (3.7.0). lib/alloc.cyr's growable arena, when the chunk after the one
-# in use is too small for a request, links a new chunk in front of it and keeps both. A
-# client whose every message was a little larger than the last therefore added a chunk a
-# message, for good: 300 refused resources/read calls, the URI growing from 12 KB to
-# 42 KB, kept 105 MB. Filed in cyrius's repository as
-# 2026-11-02-bote-growable-arena-keeps-a-chunk-per-larger-request.md. This one takes
-# the first chunk ahead that is large enough, and only when there is none adds one, at
-# the end of the chain, of the chunk size doubled until the request fits. A chunk is
-# added only when a message needs more room than every chunk ahead of it has, so what a
-# client can make it keep is bounded by the largest message it sends.
+# The arena itself (3.7.0), which a mark and a release can rewind to any point; the growable
+# arena of lib/alloc.cyr rewinds only to its start. When no chunk ahead of the one in use has
+# room for a request, a chunk is added at the end of the chain, of the chunk size doubled until
+# the request fits. A chunk is added only when a message needs more room than every chunk ahead
+# of it has, so what a client can make it keep is bounded by the largest message it sends.
+#
+# The chunks and the arena's own words come from lib/freelist.cyr and not from alloc() (3.9.0).
+# They outlive the message, and an embedder may route every alloc() to an arena of its own
+# around a call (alloc_push) or reset the heap: a chunk added there was taken back with the
+# scope while bote still used it, which crashed the next message or wrote over the embedder's
+# memory.
 #
 # State (40 B): +0 the first chunk, +8 the chunk in use, +16 its next free byte, +24 its
 # end, +32 the chunk size. A chunk: +0 the next, +8 its capacity, its bytes from +16.
 var BOTE_REQ_CHUNK = 65536;
 var BOTE_REQ_ALLOC_MAX = 1099511627776;   # 1 TiB: past this the doubling would overflow
+
+# The bytes the arenas' chunks and _bote_keep's blocks hold, which alloc_used() does not count.
+var _bote_ar_held = 0;
+
+# What bote holds for the process: the heap in use, the arenas' chunks and _bote_keep's
+# blocks. For the tests that show a message keeps nothing.
+fn _bote_kept() { return alloc_used() + atomic_load(&_bote_ar_held); }
+
+# `n` bytes, zeroed, for what a message makes and a later one reads (3.9.0): a handle's table
+# of tokens, a session's stream, a thread's request state. From the freelist, for the reason
+# the chunks are. Or 0.
+fn _bote_keep(n) {
+    var p = fl_calloc(n);
+    if (p != 0) { atomic_fetch_add(&_bote_ar_held, n); }
+    return p;
+}
+
+# A chunk of `cap` bytes, linked to nothing, or 0.
+fn _bote_ar_chunk(cap) {
+    var ch = fl_alloc(cap + 16);
+    if (ch == 0) { return 0; }
+    store64(ch, 0);
+    store64(ch + 8, cap);
+    atomic_fetch_add(&_bote_ar_held, cap);
+    return ch;
+}
 
 fn _bote_ar_use(st, ch) {
     store64(st + 8, ch);
@@ -260,10 +287,8 @@ fn _bote_ar_alloc(st, size) {
     }
     var cap = load64(st + 32);
     while (cap < size) { cap = cap * 2; }
-    var ch = alloc(cap + 16);
+    var ch = _bote_ar_chunk(cap);
     if (ch == 0) { return 0; }
-    store64(ch, 0);
-    store64(ch + 8, cap);
     store64(prev, ch);
     return _bote_ar_take(st, ch, size);
 }
@@ -281,17 +306,23 @@ fn _bote_ar_free(st, ptr) { return 0; }
 
 fn _bote_ar_reset(st) { return _bote_ar_use(st, load64(st)); }
 
-# A request arena of its own, as an Allocator, or 0 when the heap is out.
+# A request arena of its own, as an Allocator, or 0 when there is no memory. The Allocator's
+# five words (lib/alloc.cyr's allocator_new) follow the state's five in one block.
 fn bote_req_arena_new() {
-    var st = alloc(40);
-    var ch = alloc(BOTE_REQ_CHUNK + 16);
-    if (st == 0 || ch == 0) { return 0; }
-    store64(ch, 0);
-    store64(ch + 8, BOTE_REQ_CHUNK);
+    var st = fl_alloc(80);
+    if (st == 0) { return 0; }
+    var ch = _bote_ar_chunk(BOTE_REQ_CHUNK);
+    if (ch == 0) { fl_free(st); return 0; }
     store64(st, ch);
     store64(st + 32, BOTE_REQ_CHUNK);
     _bote_ar_use(st, ch);
-    return allocator_new(&_bote_ar_alloc, &_bote_ar_realloc, &_bote_ar_free, &_bote_ar_reset, st);
+    var a = st + 40;
+    store64(a, &_bote_ar_alloc);
+    store64(a + 8, &_bote_ar_realloc);
+    store64(a + 16, &_bote_ar_free);
+    store64(a + 24, &_bote_ar_reset);
+    store64(a + 32, st);
+    return a;
 }
 
 # Where the calling thread's request arena is now, into `m` (16 B: the chunk in use and its

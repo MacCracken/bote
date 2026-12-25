@@ -223,16 +223,17 @@ fn _web_urlencode(s, dst, cap) {
 # _web_get: GET `url`, returning the sandhi response handle, or 0 on a transport failure (caller reports). A
 # browser-ish User-Agent is sent (some hosts / SearXNG reject an empty UA).
 fn _web_get(url) {
-    var h = sandhi_headers_new();
-    sandhi_headers_set(h, "User-Agent", "bote-web/1.0 (AGNOS)");
-    sandhi_headers_set(h, "Accept", "*/*");
-    var o = sandhi_http_options_new_a(bote_req_alloc());
+    var a = bote_req_alloc();
+    var h = sandhi_headers_new_a(a);
+    sandhi_headers_set_a(a, h, "User-Agent", "bote-web/1.0 (AGNOS)");
+    sandhi_headers_set_a(a, h, "Accept", "*/*");
+    var o = sandhi_http_options_new_a(a);
     sandhi_http_options_connect_ms(o, BOTE_WEB_TIMEOUT_MS);
     sandhi_http_options_read_ms(o, BOTE_WEB_TIMEOUT_MS);
     sandhi_http_options_write_ms(o, BOTE_WEB_TIMEOUT_MS);
     sandhi_http_options_total_ms(o, BOTE_WEB_TIMEOUT_MS);
     sandhi_http_options_max_response_bytes(o, WEB_BODY_CAP);
-    var r = sandhi_http_get_opts_a(bote_req_alloc(), url, h, o);
+    var r = sandhi_http_get_opts_a(a, url, h, o);
     if (sandhi_http_err_kind(r) != SANDHI_OK) { return 0; }
     return r;
 }
@@ -266,9 +267,8 @@ var _web_refused = 0;            # SSRF_* code of the refusal, 0 when none
 var _web_refused_host = 0;
 var _web_refused_addr = 0;
 
-# 1 when `host` is an IPv6 literal (contains ':'). sandhi's stock resolver
-# cannot dial those (it would send an AAAA query for the text), and the URL
-# pre-check has already classified them.
+# 1 when `host` is an IPv6 literal (contains ':'). No lookup is made for one,
+# so web_fetch dials none; the URL pre-check has classified it already.
 fn _web_host_is_v6_literal(host) {
     var i = 0;
     while (load8(host + i) != 0) {
@@ -295,12 +295,12 @@ fn _web_ssrf_resolve(ctx, host, family) {
             addr = fncall3(_web_prev_fn, _web_prev_ctx, host, family);
         } elif (_web_host_is_v6_literal(host) == 0) {
             addr = sandhi_net_parse_ipv4(host);
-            if (addr == 0 - 1) { addr = sandhi_resolve_ipv4(host); }
+            if (addr == 0 - 1) { addr = sandhi_resolve_ipv4_a(bote_req_alloc(), host); }
         }
         if (addr == 0 || addr == 0 - 1) { return 0 - 1; }
         var c4 = ssrf_classify_ipv4_addr(addr);
         if (c4 != SSRF_OK) {
-            _web_refuse(c4, host, ssrf_ipv4_addr_str(addr));
+            _web_refuse(c4, host, _ssrf_ipv4_addr_str_a(bote_req_alloc(), addr));
             return 0 - 1;
         }
         return addr;
@@ -312,12 +312,12 @@ fn _web_ssrf_resolve(ctx, host, family) {
     if (_web_prev_fn != 0) {
         p = fncall3(_web_prev_fn, _web_prev_ctx, host, family);
     } elif (_web_host_is_v6_literal(host) == 0) {
-        p = sandhi_resolve_ipv6(host);
+        p = sandhi_resolve_ipv6_a(bote_req_alloc(), host);
     }
     if (p == 0) { return 0; }
     var c6 = ssrf_classify_ipv6_bytes(p);
     if (c6 != SSRF_OK) {
-        _web_refuse(c6, host, ssrf_ipv6_bytes_str(p));
+        _web_refuse(c6, host, _ssrf_ipv6_bytes_str_a(bote_req_alloc(), p));
         return 0;
     }
     return p;
@@ -345,10 +345,11 @@ fn _web_get_guarded(url) {
 }
 
 # ---- in a child (3.6.5) ---------------------------------------------------
-# Each tool's request, and what it makes of the reply, runs in a child (src/fetch.cyr):
-# sandhi keeps about 175 KB on the heap for every https:// request, and a child takes it
-# away when it exits. The child answers with a record, and the parent logs and builds the
-# result from it, so the guard's refusal is logged here as it always was.
+# Each tool's request, and what it makes of the reply, runs in a child (src/fetch.cyr),
+# which the parent ends at the deadline. The child answers with a record, and the parent
+# logs and builds the result from it, so the guard's refusal is logged here as it always was.
+# All a child's function allocates is on the request arena: on agnos it runs in this process,
+# where a byte on the heap would stay for good.
 
 # What a request that did not finish says, as a WARN naming why; a TRACE for one its
 # client cancelled (3.7.5), which the request's own line reports.
@@ -476,14 +477,15 @@ fn _web_search_child(ctx, rec) {
     # build <base>/search?q=<enc>&format=json  (trim one trailing '/' on the base)
     var bl = strlen(base);
     if ((bl > 0) && (load8(base + bl - 1) == 47)) { bl = bl - 1; }
-    var enc = alloc(strlen(q) * 3 + 4);
+    var a = bote_req_alloc();
+    var enc = alloc_via(a, strlen(q) * 3 + 4);
     _web_urlencode(q, enc, strlen(q) * 3 + 4);
-    var sbu = str_builder_new();
+    var sbu = str_builder_new_a(a);
     var bi = 0; while (bi < bl) { str_builder_add_byte(sbu, load8(base + bi)); bi = bi + 1; }
     str_builder_add_cstr(sbu, "/search?q=");
     str_builder_add_cstr(sbu, enc);
     str_builder_add_cstr(sbu, "&format=json");
-    var url = str_data(str_builder_build(sbu));
+    var url = str_data(str_builder_build_a(a, sbu));
 
     var r = _web_get(url);
     if (r == 0) { return bote_fetch_put_int(rec, WEB_SEARCH_UNREACHED); }
@@ -498,19 +500,19 @@ fn _web_search_child(ctx, rec) {
     # len) signature and semantics; the old name no longer exists, so building
     # against the 6.5.x stdlib failed with `refusing to emit binary with 1
     # reachable undefined function(s)`.
-    var v = bayan_json_v_parse_buf(sandhi_http_body(r), sandhi_http_body_len(r));
+    var v = bayan_json_v_parse_buf_a(a, sandhi_http_body(r), sandhi_http_body_len(r));
     if (v == 0) { return bote_fetch_put_int(rec, WEB_SEARCH_UNPARSED); }
     var results = bayan_json_v_obj_get_by_cstr(v, "results");
     if (results == 0) { return bote_fetch_put_int(rec, WEB_SEARCH_NO_RESULTS); }
     var n = bayan_json_v_arr_len(results);
-    var sb = str_builder_new();
+    var sb = str_builder_new_a(a);
     var shown = 0;
     var i = 0;
     while ((i < n) && (shown < count)) {
         var item = bayan_json_v_arr_get(results, i);
-        var title = _web_json_field(item, "title");
-        var link = _web_json_field(item, "url");
-        var snip = _web_json_field(item, "content");
+        var title = _web_json_field_a(a, item, "title");
+        var link = _web_json_field_a(a, item, "url");
+        var snip = _web_json_field_a(a, item, "content");
         if (link != 0) {
             str_builder_add_int(sb, shown + 1);
             str_builder_add_cstr(sb, ". ");
@@ -525,7 +527,7 @@ fn _web_search_child(ctx, rec) {
     }
     bote_fetch_put_int(rec, WEB_SEARCH_DONE);
     if (shown == 0) { return bote_fetch_put_str(rec, 0); }
-    return bote_fetch_put_str(rec, str_data(str_builder_build(sb)));
+    return bote_fetch_put_str(rec, str_data(str_builder_build_a(a, sb)));
 }
 
 # web_search {query, count?} -> the top results from the configured SearXNG (title · url · snippet). Sovereign:
@@ -567,14 +569,14 @@ fn _web_search_result(cur) {
     return _web_ok(text);
 }
 
-# _web_json_field: the cstr value of string field `key` on bayan object value `item`, or 0.
-fn _web_json_field(item, key) {
+# _web_json_field_a: the string field `key` of bayan object value `item` as a cstr on `a`, or 0.
+fn _web_json_field_a(a, item, key) {
     if (item == 0) { return 0; }
     var f = bayan_json_v_obj_get_by_cstr(item, key);
     if (f == 0) { return 0; }
     var s = bayan_json_v_str(f);
     if (s == 0) { return 0; }
-    return str_cstr(s);
+    return _slice_cstr(a, str_data(s), 0, str_len(s));
 }
 
 # ---- registration ---------------------------------------------------------

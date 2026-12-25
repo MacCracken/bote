@@ -18,6 +18,180 @@ have per release.
 
 _(empty)_
 
+## [3.9.0] — 2026-12-24 · Room for a long line
+
+**An embedder sets the longest line stdio and the Unix socket take.** Both refused a line over 131,072 bytes with
+`-32700`, and nothing could change that. selah reported it: its annotation tool takes up to 10,000 annotations, and
+about 1,950 plain rectangles filled a line. `transport_stdio_with_max_line(n)` and `transport_unix_with_max_line(n)`
+set the limit before the transport is run. It is 131,072 bytes unless set, and a line past it is refused once and
+skipped, as before. The read buffer starts at 131,072 bytes, or at the limit where that is lower, and grows only for a
+line that needs more. With the limit at 4 MiB, a `tools/call` line of 4,194,304 bytes is answered and one of 4,194,305
+is refused.
+
+The toolchain moves from cyrius 6.7.18 to 6.7.24. What bote had worked around while its reports to cyrius and sandhi
+were open is gone with the fixes: they are listed in `docs/resolved-lang-issues.md`.
+
+**The minimum cyrius for both bundles is 6.7.21** (`dist/bote.cyr` built from 6.7.13, `dist/bote-core.cyr` from 6.7.2).
+
+### Added
+
+- **`transport_stdio_with_max_line(n)`** and **`transport_unix_with_max_line(n)`**, above. Each returns the limit in
+  force, which a value below 1 leaves as it was.
+- **HTTP request bodies in chunks** (`Transfer-Encoding: chunked`) are read on `http`, `bridge` and `streamable`, where
+  they were answered 501. sandhi 1.14 reads them.
+
+### Changed
+
+| | 3.8.15 | 3.9.0 | How it arrives |
+|---|---|---|---|
+| cyrius | 6.7.18 | 6.7.24 | the `cyrius =` pin |
+| libro | 2.11.3 | 2.15.0 | `[deps.libro]` |
+| majra | 2.13.0 | 2.13.1 | `[deps.majra]` |
+| sigil | 3.13.15 | 3.14.9 | the fold; libro's pin equals it |
+| patra | 1.16.6 | 1.17.3 | the fold; libro's pin equals it |
+| sakshi | 2.5.10 | 2.7.1 | the fold |
+| bayan | 1.11.1 | 1.11.7 | the fold |
+| sandhi | 1.13.7 | 1.14.10 | the fold |
+
+- **`libro_retention`'s fixed policies keep a little more** (libro 2.15.0): `pci_dss` 366 days (365 before), `hipaa`
+  2,192 (2,190) and `sox` 2,557 (2,555), so that a leap year inside the period cannot cut it short.
+- **An audit entry written on 29 February carries that date.** libro stamped it `YYYY-03-00` before.
+- **libro's verify refuses an entry whose `details` can be read two ways.** `details` is hashed without its length, so
+  one that ends in a number could be changed under the same hash. What bote writes there is a JSON object, which has
+  one reading.
+- **A WebSocket ping, pong or close in fragments ends the connection** (cyrius 6.7.19), as one over 125 bytes did
+  before: RFC 6455 5.5 forbids both. What came before it is answered. bote took such a ping for a whole one, and
+  answered it.
+- **A WebSocket upgrade is not refused for the length of its `Connection` header.** bote refused one over 256 bytes,
+  because the handshake copied it to the heap for good. It copies nothing now.
+- **A `jwks_uri` with userinfo is refused by sandhi's URL parser**, and bote's own check for it is gone. The message
+  now says the URL needs a host and no userinfo.
+- **bote's own Base64 and base64url decoders are gone.** The `Mcp-Param` sentinel and the parts of a JWT are decoded
+  by bayan's strict decoders, straight onto the request arena. What is taken and refused is unchanged.
+- **The fork of a request's child is the stdlib's `fork_safe`**, which holds the allocators' locks across it as bote's
+  own code did.
+- **sandhi keeps nothing on the heap for an `https://` request** (1.14.0), where its connection kept 178,680 bytes. bote
+  still makes its requests in a child, so that a deadline or a cancellation can end one.
+- **On agnos a token that names a key the set does not hold has the set asked for again**, at most once a minute, as on
+  the other targets. 3.7.0 had left that to the timer there, because each fetch kept memory (below).
+
+### Fixed
+
+- **A WebSocket upgrade kept about 1.6 KB of heap for good.** `ws_server_handshake` copied the client's headers there,
+  and up to 256 bytes of a long one on top. bote now hands the handshake a static block, and an upgrade, completed or
+  refused, keeps nothing.
+- **On agnos an outbound request kept memory for good.** The server makes it itself there, where on Linux a child does
+  and takes its memory along when it exits. bote put on the heap the headers of each request, the address in a refusal,
+  and all that `web_search` made of its reply; the rest was sandhi's connection. A `web_search` with 37 KB of results
+  kept about 200 KB, and a key set over `https://` about 179 KB, where each request keeps 0 bytes now. Both were
+  measured with a program built for agnos from 3.8.15 and from 3.9.0, run under mirshi, which runs agnos programs on
+  Linux. The result a tool hands back still stays, on every target: the roadmap has it.
+- **bote crashed, or wrote over its embedder's memory, after a call inside an allocation scope.** An embedder can send
+  every `alloc` to an arena of its own around a call (`alloc_push`) and rewind the arena after. What one message makes
+  and a later one reads came from `alloc` too, went with the scope, and was read or written by the next call:
+  - for the process, the request arena and each chunk it grows by, registration's word lists and kinds maps, the
+    buffers of stdio, the Unix socket and the WebSocket, and streamable's resumption buffer;
+  - for a JWT handle, the table of tokens it remembers and the keys its source gives;
+  - for a session store, its table of requests in flight; for a session, its stream; for a listen, the resources it
+    names.
+
+  They come from the freelist allocator now, which no scope and no `alloc_reset` takes back, and so do a worker
+  thread's request state and the lock on libro's chains. `DEPS-PATTERN.md` names what a call still leaves in `alloc`
+  on purpose: a session, a registration, an entry of a libro chain, an event a sink keeps. A scan of memory after 52
+  kinds of call, over every transport and each in a scope of its own, found nothing else a later call would read there.
+- **A key set there is no memory for is refused**, and the keys in use stay. bote copied it without checking.
+- **The Unix transport's sockets stayed open across an exec.** A program a handler started held the listener and the
+  client's connection. Both are close-on-exec now. The HTTP transports' accepted sockets still are not: sandhi accepts
+  them.
+
+### Security
+
+- **A request head two readers could frame differently is refused** on `http`, `bridge` and `streamable`: a header line
+  folded onto the next, and a space before a header's colon, are 400. Before, `Transfer-Encoding : chunked` was taken
+  for a header of another name, and `bridge` answered such a request 200 with its body unread. sandhi 1.14 refuses
+  both.
+- **The install step of both workflows downloads cyrius's installer to a file and then runs it.** Piped into `sh`, a
+  download that failed was an empty script, which succeeded, and the job stopped later at `cyrius: not found`.
+
+### Removed
+
+- `.cyrius-toolchain`, which said 6.1.41 and which nothing reads. The pin is `cyrius.cyml`'s.
+- `http_find_header`, a stand-in for a name cyrius's `ws_server.cyr` no longer calls, and `BOTE_WS_CONNECTION_MAX`, the
+  bound on `Connection` above.
+
+### Tests
+
+- **8,217 assertions in forty-one files** (8,070 in thirty-nine).
+- **`tests/bote_line_limit.tcyr`** (new, 59): both setters; a line at the limit and one byte over it, at the default,
+  above and below it; the buffer's growth, and that it keeps what it held; three lines behind a refused one; a client
+  that hung up inside a line. On both transports.
+- **`tests/bote_alloc_scope.tcyr`** (new, 21): each block above first made inside an allocation scope, the scope
+  rewound and written over, and bote used again; a worker's request state and libro's lock take nothing from the heap.
+- **`tests/bote_transport_unix.tcyr`** (84, was 76): both sockets are close-on-exec. **`tests/bote_ws.tcyr`** (114,
+  was 94): a completed and a refused upgrade each keep 0 bytes, and a `Connection` header past the old bound upgrades;
+  the rows for the bound itself are gone with it. A ping or a close the read refuses, met while a handler asks whether
+  it is cancelled: what came before it is answered, and nothing in it or behind it is served.
+  **`tests/bote_jwt.tcyr`** (518, was 510): the two rows that looked at sigil's lanes, which sigil 3.14 no longer has,
+  are gone. In their place seventy threads, one after another, each load a key set and exit, and one more still
+  verifies an ES256 token. A key set there is no memory for is refused, at each of the four places it can run out.
+- **`tests/bote_web_tools.tcyr`** (114, was 88) and **`tests/bote_jwks.tcyr`** (53, was 49): what `web_fetch`,
+  `web_search` and a key set's fetch run in a child, called in the test's own process as agnos calls it, against a
+  loopback server: each answers and keeps 0 bytes. The URL `web_search` asks for and the exact text it makes of a reply
+  are checked with them.
+- **A bound on how long a computation takes reads the thread's processor time** (`tests/cpu_clock.cyr`), in nine
+  files. Reading the wall clock, `bote_format` and `bote_schema_comp` failed on a busy host with nothing wrong in bote.
+  The bounds are unchanged.
+- **`tests/bote_listen.tcyr`** sent its last update without waiting for the hub thread to take the four threads'
+  updates before it, and failed one of four runs on a busy host. It waits, and asserts that they were taken.
+- **`tests/bote_threads.tcyr`** gives a forked child 60 s to answer, where it gave 3 and 5: under `qemu-aarch64` on a
+  busy host a fork of the test's process took up to 7.5 s, and none of 960 was stuck. A fork without the allocators'
+  locks still fails it.
+- **What a call keeps for the process is counted with the arena's chunks**, which `alloc_used()` no longer sees.
+- **`scripts/transport-smoke.sh`** sends `http`, `bridge` and `streamable` a chunked body, a space before a colon, a
+  folded header and a request with both framings, and expects 200, 400, 400 and 400. The script waits until its
+  held connection is made, where 0.2 s was not always enough.
+- **`fuzz/http_era.fcyr`** and **`fuzz/jwt.fcyr`** judge what bayan's decoders take by a decoder of their own.
+- Mutation-proven: of 79 mutants of what changed, four live, and none changes an answer: one makes a transport look
+  again at bytes it has looked at, one leaves a field out of a copy that nothing reads it from, one leaves out a
+  closing zero that the block already holds, and one hands sandhi's IPv4 lookup the heap, from which it takes nothing.
+
+### Performance
+
+**A/B against 3.8.15 on its own toolchain**: 8 alternating rounds, the median of each row's eight averages, clocked by
+the thread's processor time because the host was busy (load 25 to 31 on 16 threads). `tests/bote.bcyr` is the same on
+both sides. 52 of its 54 rows take between 21% and 81% less, and half of all rows take more than 45% less. bote's own
+code on those paths changed little: it is the compiler, the stdlib and the folds.
+
+| Bench | 3.8.15 | 3.9.0 | Δ |
+|-------|-------:|------:|--:|
+| `dispatch_initialize` | 4,958 ns | 2,473 ns | −50% |
+| `dispatch_tools_call` | 6,860 ns | 3,866 ns | −44% |
+| `codec_process_message` | 11,098 ns | 6,230 ns | −44% |
+| `tools_list_json` | 14,720 ns | 5,173 ns | −65% |
+| `http_era_modern` | 27,371 ns | 15,792 ns | −42% |
+| `schema_compile_simple` | 47,891 ns | 22,368 ns | −53% |
+| `jwt_rs256` | 2,597 µs | 1,130 µs | −56% |
+| `jwt_es256` | 22,040 µs | 4,204 µs | −81% |
+
+The two others: `cancel_check_socket`, a system call, takes as long as before (966 → 970 ns), and
+`fetch_in_child_empty`, a fork, moved between 0.2 and 4.2 ms from one round to the next, which says nothing. A quiet
+host gives lower figures on both sides; 3.8.15's are in `benches/history.log`.
+
+**The binary**, built with `CYRIUS_DCE=1` as a release is: 2,183,344 → 1,255,776 bytes.
+
+### Documentation
+
+- The LICENSE notice says "version 3 of the License only", as the manifest always did.
+- The README has a section on the longest line; `DEPS-PATTERN.md` says what an allocation scope around a call into bote
+  may and may not take back.
+- Corrected: `SECURITY.md` on the filesystem tools (they check a path by name, although `sys_openat` now exists), on
+  what a WebSocket upgrade reads, and on the versions supported; `CONTRIBUTING.md` on resolving the two git
+  dependencies, on logging, and on regenerating both bundles; the test counts in the README,
+  `docs/architecture/overview.md` and `docs/spec-compliance.md`, some of which had stood since 3.8.2; how many modules
+  the bundles hold, in `DEPS-PATTERN.md` (41 and 15); and what comments said of a string builder on an arena, which
+  grows there since cyrius 6.7.21, whichever call fills it.
+- The roadmap: the items waiting on cyrius and sandhi are closed or say what is left, each checked on 6.7.24.
+
 ## [3.8.15] — 2026-11-05 · Unevaluated
 
 **`unevaluatedProperties` and `unevaluatedItems` are judged**, in 2019-09 and 2020-12, as JSON Schema collects

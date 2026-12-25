@@ -30,6 +30,7 @@ include "lib/patra.cyr"
 include "lib/libro.cyr"
 include "lib/majra.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 include "src/log.cyr"
 include "src/error.cyr"
 include "src/protocol.cyr"
@@ -138,9 +139,9 @@ fn _ns3(prop, value) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         _sch_check_value_a(bote_req_begin(), prop, "v", value);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -150,9 +151,9 @@ fn _call_ns3(d, msg) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         codec_process_message_a(bote_req_begin(), msg, d, 0);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -248,13 +249,13 @@ fn main() {
     var bv = 0;
     var tr = 0;
     while (tr < 3) {
-        var c0 = clock_now_ns();
+        var c0 = _cpu_ns();
         _sch_check_value_a(bote_req_begin(), cp2, "v", nums);
-        var tc = clock_now_ns() - c0;
+        var tc = _cpu_ns() - c0;
         if (tr == 0 || tc < nc) { nc = tc; }
-        var t0 = clock_now_ns();
+        var t0 = _cpu_ns();
         bv = _sch_check_value_a(bote_req_begin(), wp, "v", nums);
-        var tn = clock_now_ns() - t0;
+        var tn = _cpu_ns() - t0;
         if (tr == 0 || tn < ns) { ns = tn; }
         tr = tr + 1;
     }
@@ -508,10 +509,10 @@ fn main() {
     # ---- the heap and the arena ----
     var hm = _msg("tools/call", "\"name\":\"t_root\",\"arguments\":{\"a\":1,\"b\":2}");
     codec_process_message_a(bote_req_begin(), hm, d, 0);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     wi = 0;
     while (wi < 50) { codec_process_message_a(bote_req_begin(), hm, d, 0); wi = wi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: fifty refused calls keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: fifty refused calls keep nothing");
     var fa = bote_req_arena_new();
     var fb = bote_req_arena_bytes(fa);
     assert(_sch_check_value_a(fa, parse_property("{\"type\":\"array\",\"items\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}]}}"), "v", _many(5000, "1")) == 0, "arena: 5,000 items meeting anyOf's second");
@@ -519,10 +520,10 @@ fn main() {
     var cc = _compile_object_body("{\"type\":\"object\",\"properties\":{\"l\":{\"type\":\"array\",\"items\":{\"oneOf\":[{\"type\":\"string\"},{\"minimum\":0}]}}}}");
     var cv = _cat3("{\"l\":", _many(2000, "5"), "}");
     assert_eq(vec_len(compiled_validate(cc, cv)), 0, "heap form: 2,000 items through oneOf pass");
-    var hh = alloc_used();
+    var hh = _bote_kept();
     wi = 0;
     while (wi < 5) { compiled_validate(cc, cv); wi = wi + 1; }
-    assert((alloc_used() - hh) / 5 < 256, "heap form: ...keeping only its answer");
+    assert((_bote_kept() - hh) / 5 < 256, "heap form: ...keeping only its answer");
     return assert_summary();
 }
 

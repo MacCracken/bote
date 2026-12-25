@@ -1,8 +1,8 @@
 # bote::jwks — a JWK Set fetched from an authorization server's `jwks_uri` (3.6.6).
 #
 # bote_jwks_fetch is a key source for a JwtSecret (jwt_secret_with_key_source, src/jwt.cyr),
-# which decides when to ask. Each ask is one GET, made in a child (src/fetch.cyr): sandhi
-# keeps about 175 KB on the heap for every https:// request, and the child takes it away.
+# which decides when to ask. Each ask is one GET, made in a child (src/fetch.cyr), which the
+# deadline ends.
 #
 # The URL is the operator's, not a client's, so the SSRF guard, which would refuse an
 # authorization server on the operator's own network, is not applied. What is: https://,
@@ -33,17 +33,10 @@ fn _jwks_loopback(host) {
 # Why `url`, with the trust store `ca` or 0, cannot be fetched, as a message, or 0.
 fn bote_jwks_url_check(url, ca) {
     if (url == 0) { return "a jwks_uri is an http:// or https:// URL"; }
-    # sandhi's parser refuses an empty host as well as another scheme.
+    # sandhi's parser refuses an empty host and userinfo as well as another scheme.
     var u = sandhi_url_parse_a(bote_req_alloc(), url);
-    if (u == 0) { return "a jwks_uri is an http:// or https:// URL with a host"; }
+    if (u == 0) { return "a jwks_uri is an http:// or https:// URL with a host and no userinfo"; }
     var host = sandhi_url_host(u);
-    # sandhi has no userinfo; a `@` before the path would be read as part of the host.
-    var i = 0;
-    if (sandhi_url_scheme(u) == SANDHI_URL_HTTPS) { i = 8; } else { i = 7; }
-    while (load8(url + i) != 0 && load8(url + i) != 47 && load8(url + i) != 63 && load8(url + i) != 35) {
-        if (load8(url + i) == 64) { return "a jwks_uri carries no userinfo"; }
-        i = i + 1;
-    }
     var j = 0;
     while (load8(host + j) != 0) {
         if (load8(host + j) == 58) { return "a jwks_uri names its host or an IPv4 address: bote fetches it over IPv4"; }
@@ -82,7 +75,8 @@ fn _jwks_resolve(ctx, host, family) {
     return net_resolve_ipv4(host);
 }
 
-# The child: the GET, and a record of sandhi's error kind, the status and the body.
+# The child: the GET, and a record of sandhi's error kind, the status and the body. All it
+# allocates is on the request arena: on agnos it runs in this process.
 fn _jwks_child(src, rec) {
     var a = bote_req_alloc();
     var hooked = 0;
@@ -90,9 +84,9 @@ fn _jwks_child(src, rec) {
         sandhi_client_set_resolver(&_jwks_resolve, 0);
         hooked = 1;
     }
-    var h = sandhi_headers_new();
-    sandhi_headers_set(h, "Accept", "application/jwk-set+json, application/json");
-    sandhi_headers_set(h, "User-Agent", "bote-jwks/1.0 (AGNOS)");
+    var h = sandhi_headers_new_a(a);
+    sandhi_headers_set_a(a, h, "Accept", "application/jwk-set+json, application/json");
+    sandhi_headers_set_a(a, h, "User-Agent", "bote-jwks/1.0 (AGNOS)");
     var o = sandhi_http_options_new_a(a);
     sandhi_http_options_connect_ms(o, BOTE_JWKS_TIMEOUT_MS);
     sandhi_http_options_read_ms(o, BOTE_JWKS_TIMEOUT_MS);

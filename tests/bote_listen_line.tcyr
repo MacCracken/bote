@@ -235,14 +235,14 @@ fn _run_plain(d, body) {
 fn _heap_per(c, d, body) {
     codec_process_message_a(bote_listen_line_begin(c), body, d, 0);
     _cap_reset();
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < 10) {
         codec_process_message_a(bote_listen_line_begin(c), body, d, 0);
         _cap_reset();
         i = i + 1;
     }
-    return (alloc_used() - before) / 10;
+    return (_bote_kept() - before) / 10;
 }
 
 # ---- resource updates (3.7.4) --------------------------------------------------
@@ -623,7 +623,7 @@ fn main() {
     _run(c, d, hb);
     _run(c, d, hc);
     _cap_reset();
-    var hbefore = alloc_used();
+    var hbefore = _bote_kept();
     var hi = 0;
     while (hi < 10) {
         codec_process_message_a(bote_listen_line_begin(c), hb, d, 0);
@@ -631,7 +631,7 @@ fn main() {
         _cap_reset();
         hi = hi + 1;
     }
-    assert_eq((alloc_used() - hbefore) / 10, 0, "heap: an open and its cancel keep nothing");
+    assert_eq((_bote_kept() - hbefore) / 10, 0, "heap: an open and its cancel keep nothing");
     var big = _rep("x", 60000);
     assert_eq(_heap_per(c, d, _lb(_cat3("\"", big, "\""), _TOOLS)), 0, "heap: a 60 KB id, refused");
     assert_eq(_heap_per(c, d, _lb("1", _cat3("{\"toolsListChanged\":\"", big, "\"}"))), 0, "heap: a 60 KB value in the filter, refused");
@@ -643,7 +643,7 @@ fn main() {
     dispatcher_register_tool(d, _tool("t_six"), &h_ok);
     bote_listen_line_deliver(c);
     _cap_reset();
-    var dbefore = alloc_used();
+    var dbefore = _bote_kept();
     hi = 0;
     while (hi < 10) {
         dispatcher_deregister_tool(d, "t_six");
@@ -651,7 +651,7 @@ fn main() {
         _cap_reset();
         hi = hi + 1;
     }
-    assert(alloc_used() - dbefore < 4096, "heap: a delivery keeps nothing but the dispatcher's event");
+    assert(_bote_kept() - dbefore < 4096, "heap: a delivery keeps nothing but the dispatcher's event");
     bote_listen_line_detach(c);
 
     # ---------------- resource updates (3.7.4) ----------------
@@ -934,7 +934,7 @@ fn main() {
     _run(rsc, rsd, rsub);
     _run(rsc, rsd, rsuk);
     _cap_reset();
-    var rsbefore = alloc_used();
+    var rsbefore = _bote_kept();
     var rsui = 0;
     while (rsui < 10) {
         codec_process_message_a(bote_listen_line_begin(rsc), rsub, rsd, 0);
@@ -942,14 +942,14 @@ fn main() {
         _cap_reset();
         rsui = rsui + 1;
     }
-    assert_eq((alloc_used() - rsbefore) / 10, 0, "heap: a listen with URIs and its cancel keep nothing, once its slot has a room");
+    assert_eq((_bote_kept() - rsbefore) / 10, 0, "heap: a listen with URIs and its cancel keep nothing, once its slot has a room");
     # Long enough, and often enough, that a delivery not rewinding the line's arena would
     # outgrow its first chunk.
     var rsuu = _cat3("file:///a/", _rep("d", 1000), "");
     dispatcher_resource_updated(rsd, rsuu);
     bote_listen_line_deliver(rsc);
     _cap_reset();
-    rsbefore = alloc_used();
+    rsbefore = _bote_kept();
     rsui = 0;
     while (rsui < 100) {
         dispatcher_resource_updated(rsd, rsuu);
@@ -957,7 +957,7 @@ fn main() {
         _cap_reset();
         rsui = rsui + 1;
     }
-    assert_eq((alloc_used() - rsbefore) / 100, 0, "heap: an update and its delivery keep nothing");
+    assert_eq((_bote_kept() - rsbefore) / 100, 0, "heap: an update and its delivery keep nothing");
     # With nothing open, an update is kept for nobody.
     bote_listen_line_detach(rsc);
     dispatcher_resource_updated(rsd, "file:///a");

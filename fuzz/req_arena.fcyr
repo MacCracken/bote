@@ -50,7 +50,7 @@ var BOUND = 16777216;
 var a = bote_req_arena_new();
 var blocks = alloc(64 * 8);
 var lens = alloc(64 * 8);
-var base = alloc_used();
+var base = _bote_kept();
 var round = 0;
 while (round < 20000) {
     reset_via(a);
@@ -95,7 +95,7 @@ while (round < 20000) {
         if (load8(bp + bn - 1) != t) { sys_exit(10); }
         i = i + 1;
     }
-    if (alloc_used() - base > BOUND) { sys_exit(40); }
+    if (_bote_kept() - base > BOUND) { sys_exit(40); }
     round = round + 1;
 }
 

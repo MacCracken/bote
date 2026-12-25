@@ -249,7 +249,7 @@ var wb[8];
 # A round first, so the arena has the chunk every later round uses.
 var a0 = bote_req_begin();
 dispatcher_listen_mask_a(a0, full, _round(a0, &w, &wb));
-var before = alloc_used();
+var before = _bote_kept();
 var none = 0;
 var nothing = 0;
 var some = 0;
@@ -264,7 +264,7 @@ while (round < 20000) {
     else { some = some + 1; }
     round = round + 1;
 }
-if (alloc_used() != before) { sys_exit(20); }
+if (_bote_kept() != before) { sys_exit(20); }
 if (none < 1000 || nothing < 1000 || some < 1000) { sys_exit(30); }
 
 sys_exit(0);

@@ -158,9 +158,10 @@ fn _fs_open_missing(path, fd) {
 
 # 1 when no directory on the way to `full`, below the root, is a symlink: a link
 # already in the root must not carry a tool out of it. A directory that does not
-# exist yet ends the walk, since nothing past it can be a link. No openat in the
-# stdlib, so this checks by name, and a local writer racing it could still swap
-# one in. No tool can create a symlink.
+# exist yet ends the walk, since nothing past it can be a link. This checks by
+# name, so a local writer racing it could still swap one in; opening each level
+# with sys_openat from the one before would close that. No tool can create a
+# symlink.
 fn _fs_walk_ok(full) {
     var i = strlen(_fs_root()) + 1;
     var n = strlen(full);
@@ -318,27 +319,18 @@ fn _fs_read_result(buf, got, cut) {
     var o = 0;
     memcpy(out + o, head, hl);
     o = o + hl;
-    _fs_copy(out + o, esc, el);
+    memcpy(out + o, esc, el);
     o = o + el;
     memcpy(out + o, note, nl);
     o = o + nl;
     memcpy(out + o, mid, ml);
     o = o + ml;
-    _fs_copy(out + o, esc, el);
+    memcpy(out + o, esc, el);
     o = o + el;
     memcpy(out + o, tail, tl);
     o = o + tl;
     store8(out + o, 0);
     return out;
-}
-
-# The `n` bytes at `src` to `dst`, a word at a time and then byte by byte: the stdlib's memcpy
-# goes a byte at a time, which for 64 KB of text, twice, is most of a quarter millisecond.
-fn _fs_copy(dst, src, n) {
-    var i = 0;
-    while (i + 8 <= n) { store64(dst + i, load64(src + i)); i = i + 8; }
-    while (i < n) { store8(dst + i, load8(src + i)); i = i + 1; }
-    return dst;
 }
 
 # What fs_read's structuredContent holds (3.8.4). An error result, a path refused or a file

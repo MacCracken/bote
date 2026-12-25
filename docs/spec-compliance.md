@@ -1,6 +1,6 @@
 # MCP Spec Compliance
 
-> **Spec Version**: 2025-11-25 (default), 2026-07-28 (stateless core) | **Bote Version**: 3.8.15 (cyrius 6.7.18) | **Last Audited**: 2026-11-01 ([closeout audit](audit/2026-11-01-closeout.md))
+> **Spec Version**: 2025-11-25 (default), 2026-07-28 (stateless core) | **Bote Version**: 3.9.0 (cyrius 6.7.24) | **Last Audited**: 2026-11-01 ([closeout audit](audit/2026-11-01-closeout.md))
 >
 > ⚠ **bote speaks the current revision, 2026-07-28, beside the older ones.** [That section](#mcp-2026-07-28-stateless-path) lists what is in and what is not. Every other table here is against 2025-11-25.
 
@@ -56,7 +56,7 @@ Asserted in `tests/conformance.tcyr`, M1 to M75, through `codec_process_message`
 | An older revision named in `_meta` is served on the legacy path | ✅ (3.5.0) |
 | `server/discover`, which servers MUST implement: `resultType`, `supportedVersions`, `capabilities`, `ttlMs`, `cacheScope`. A discover request without `_meta` is `-32602` | ✅ (3.5.0) |
 | `resultType: "complete"` on every result | ✅ (3.5.0) — added to what a handler returned, and left alone if the handler set it |
-| `ttlMs` + `cacheScope` on `server/discover`, the `tools`, `prompts` and `resources` lists, `resources/templates/list` and `resources/read` | ✅ (3.5.0) — `0` and `"private"`. A longer lifetime needs change notification to invalidate it, and that is `subscriptions/listen`, roadmap 3.7.x |
+| `ttlMs` + `cacheScope` on `server/discover`, the `tools`, `prompts` and `resources` lists, `resources/templates/list` and `resources/read` | ✅ (3.5.0) — `0` and `"private"`. A longer lifetime needs change notification to invalidate it, and that is `subscriptions/listen` (3.7.2), which a client need not hold |
 | `serverInfo` in `result._meta["io.modelcontextprotocol/serverInfo"]` | ✅ (3.5.0) |
 | A missing resource is `-32602`, never `-32002` | ✅ (3.5.0) — `-32002` stays on the legacy path |
 | `ping` and `initialize` are gone | ✅ (3.5.0) — a modern `ping` is `-32601`. An `initialize` selects the legacy path whatever `_meta` it carries, so it never lands on a revision that has no `initialize` |
@@ -165,7 +165,7 @@ Asserted in `tests/conformance.tcyr`, M1 to M75, through `codec_process_message`
 | `format` | `format::bote_format_test_a`, `bote_format_number`, `schema::_sv_string`, `_sv_number` | ✅ (3.8.13) each of the official client's ajv-formats 3.0.1 formats as it defines them, but `regex` (checked by the client with JavaScript's non-`u` syntax; a WARN): by the client's own expressions through `src/regex.cyr`, or by hand where the definition is code, a lookahead or a multiline expression; `int32` / `int64` exactly, where the client reads a double (bote the stricter). An unknown name judges nothing, as for the client, with a WARN. A `format` that is no string, and a `format*` limit keyword the client cannot compile, refused at registration. Held to the client's own validator by `scripts/format-diff.sh` over 504,138 values |
 | `$dynamicRef`, `$recursiveRef` | `schema::_sch_dyn_into`, `_sch_dyn_why`, `_sch_dyn_quiet_why` | ✅ (3.8.14) in 2019-09 and 2020-12, where the official client's Ajv and JSON Schema read them alike: a `$dynamicRef: "#name"` to the root's `$dynamicAnchor`, a `$recursiveRef: "#"` beside a root `$recursiveAnchor: true`, each naming the root. Every other reachable one is refused at registration, each a schema the two read apart, and one beside other keywords under `not` or `if`, which Ajv judges without them. Held to the client by `scripts/dynref-diff.sh` |
 | `unevaluatedProperties`, `unevaluatedItems` | `schema::_sv_uneval`, `_sv_evaluated`, `_sv_items_count`, `_sch_aev` | ✅ (3.8.15) in 2019-09 and 2020-12, as JSON Schema collects what each keyword evaluated: `properties`, `patternProperties`, `additionalProperties`, `prefixItems`, `items`, and each subschema judging the value itself that passes (`allOf`, `$ref`, dynamic references, passing `anyOf` schemas, the one passing `oneOf`, a passing `if` and its `then` or the `else`, `dependentSchemas` whose key is present). Registration refuses where the official client's Ajv counts otherwise (an `if` counted where it fails, a count before a branch forgotten, a failing branch's kept, a count read for each item kept from an earlier one, `contains`) and where its code throws or skips a keyword whatever is beside it (`patternProperties` after a count left unset, a tuple beside `contains` under `not`, `contains` for each item, a `not` of `{}` under `not`), each found by `scripts/uneval-diff.sh` |
-| Keywords outside the subset (the `format*` limits, draft-07's array `items`, `additionalItems`, `dependencies`, and the rest of `BOTE_UNENFORCED`) | `registry::_reg_warn_unenforced`, (3.8.0) `_reg_warn_output` | 🟡 advertised in `tools/list`, not enforced; a WARN at registration names each (3.4.15), on an outputSchema's root and its properties too (3.8.0). Roadmap 3.8.x |
+| Keywords outside the subset (the `format*` limits, draft-07's array `items`, `additionalItems`, `dependencies`, and the rest of `BOTE_UNENFORCED`) | `registry::_reg_warn_unenforced`, (3.8.0) `_reg_warn_output` | 🟡 advertised in `tools/list`, not enforced; a WARN at registration names each (3.4.15), on an outputSchema's root and its properties too (3.8.0). Roadmap 3.9.x |
 | An outputSchema judges a result's `structuredContent`, any JSON value | `schema::_sch_check_value_a` | ✅ (3.8.0) the same subset, from the schema's root: each violation named from `structuredContent` (`structuredContent.temperature: expected number`, `structuredContent[0].id: expected string`). (3.8.1) A key named twice in any object of it is refused, as bote would judge the first and a client reads the last; a key of any length is read as it decodes; an integer is not bounded as an argument is. An outputSchema that repeats a key, has one holding a NUL, or names a dialect other than 2020-12, 2019-09, draft-07 or draft-06 is refused at registration |
 
 ## Session Management
@@ -282,10 +282,10 @@ registered by default in the binaries.
 | `CancellationToken` (clone-shared flag) | `bote_cancel_token_*` | ✅ the data type. A request's cancellation is `bote_cancelled()` (3.7.5), which asks the connection: a flag nothing sets would never change |
 | `notifications/progress` JSON builder | `progress_notification` | ✅ |
 | Progress: a request's `_meta.progressToken`; `notifications/progress` with the token, `progress`, `total` and `message`; "The `progress` value MUST increase"; "Progress notifications MUST stop after completion"; on Streamable HTTP only on the request's own SSE response, before the response, which SHOULD end the stream, with `X-Accel-Buffering: no` | `codec::bote_progress`, `http_era` | ✅ (3.7.6) a handler reports with `bote_progress`; a `progress` no greater than the last is refused, nothing goes for a request with no token, one cancelled, or one already answered. On HTTP the POST's response turns into `text/event-stream` at the first report, on both eras on `http` and `streamable` and on 2026-07-28 on the bridge; a client whose `Accept` takes no `text/event-stream` hears none. On stdio, unix and WebSocket a line or a frame each. Never on a listen stream. `progress` and `total` are integers here; the spec allows numbers |
-| Threaded streaming dispatch | — | ⏳ bote-side work (roadmap 3.7.x). The cyrius primitives this once waited on — `lib/thread.cyr` MPSC, `lib/async.cyr`, `thread_local_alloc`, `arena_*` — are complete and pinned |
+| Threaded dispatch | `transport_streamable`, `conn::bote_conn_serve` | ✅ (3.7.0) streamable answers on `BOTE_WORKERS` threads |
 | Cancelling a request in flight | `bote_cancelled` | ✅ (3.7.5), see Core Protocol |
 | Server → client push (`tools` / `prompts` / `resources` `list_changed`) | `transport_streamable` (`SessionOutbound`); `listen` | ✅ polled — buffered per session at produce time, drained on the next `GET` or piggybacked as SSE on a `POST`; advertised only by a transport with a drain path (3.0.0). ✅ live on a `subscriptions/listen` stream (3.7.2) |
-| Held-open `GET` stream with live push | `transport_streamable` | 🟡 the stream opens and replays the resumption buffer; *live* delivery waits on threaded dispatch |
+| Held-open `GET` stream with live push | `transport_streamable` | 🟡 the stream opens, sends what the resumption buffer holds and closes; *live* delivery on it is not planned, because 2026-07-28 has no `GET` stream. There a `subscriptions/listen` stream carries changes live (3.7.2) |
 
 ## Audit / Events Sinks
 
@@ -313,39 +313,54 @@ registered by default in the binaries.
 
 ---
 
-## Test Coverage (bote 3.8.2)
+## Test Coverage (bote 3.9.0)
 
 | Scope | Count | Source |
 |---|---|---|
 | **Protocol conformance by spec clause** — JSON-RPC 2.0 §4 / §5 / §4.1 / §5.1 / §6 (incl. the spec's own examples), MCP initialize + all four revisions, ping, cancellation, capability gating, pagination cursors, tools/list, the tools/call protocol-vs-execution error split, prompts, resources, completion, control bytes in a tool result, every handler-result shape, typed arguments; the 2026-07-28 stateless path; `-31403` on both eras; every response checked to be valid JSON and a §5 Response object | **218** | `tests/conformance.tcyr` (3.4.5; 3.5.0) |
-| Core — error / protocol / jsonx / registry / prompts / resources / completion / dispatch / codec / schema / stream / session / HTTP helpers / discovery / bridge / events / audit / the per-request DEBUG line, the string escaper, registration checks, numbers per 2020-12, required scopes, the request arena and its bound | **969** | `tests/bote.tcyr` |
+| Core — error / protocol / jsonx / registry / prompts / resources / completion / dispatch / codec / schema / stream / session / HTTP helpers / discovery / bridge / events / audit / the per-request DEBUG line, the string escaper, registration checks, numbers per 2020-12, required scopes, the request arena and its bound | **991** | `tests/bote.tcyr` |
 | Bearer + allowlist + JWT + PKCE validators, the 403's challenge, the head check | **91** | `tests/bote_auth.tcyr` |
 | Cancelling a request in flight: the check, the codec, stdio, unix, a WebSocket, HTTP on both eras, a fetch's child | **141** | `tests/bote_cancel.tcyr` (3.7.5) |
 | Content blocks + annotations | **25** | `tests/bote_content.tcyr` |
 | An outbound request made in a child: the record, the cap, the deadline, a real GET | **62** | `tests/bote_fetch.tcyr` |
-| `fs_tools` path safety + root confinement + control bytes as valid JSON + schemas and annotations; decoded names, truncation, fs_mkdir | **63** | `tests/bote_fs_tools.tcyr` |
+| `fs_tools` path safety + root confinement + control bytes as valid JSON + schemas and annotations; decoded names, truncation, fs_mkdir | **78** | `tests/bote_fs_tools.tcyr` |
 | HostRegistry + IPv4 / IPv6 SSRF (URL and resolved address; each 3.4.7 range named) + the IPv6 parser against cyrius's + hot-reload | **207** | `tests/bote_host.tcyr` |
-| MCP 2026-07-28 on HTTP, each clause on the real handlers over a socketpair; Protected Resource Metadata; the 403 for a missing scope | **1833** | `tests/bote_http_era.tcyr` |
-| A `jwks_uri`: what it may be, and real fetches from a child | **49** | `tests/bote_jwks.tcyr` |
-| JWT — HS256, RS256, ES256, JWK Sets, exact `alg`, `crit`, `exp`, `nbf`, `aud`, `iss`, algorithm confusion, scopes, tokens already verified, keys from a source, no heap (mutation-proven) | **491** | `tests/bote_jwt.tcyr` |
-| `libro_tools` incl. tampered-chain decode + populated-chain proof + CallToolResults, the retention guard, RFC 3339 timestamps, schemas, integers as validated, audit identity | **73** | `tests/bote_libro_tools.tcyr` |
-| `subscriptions/listen`: the filter, and real streams on the three HTTP handlers | **224** | `tests/bote_listen.tcyr` (3.7.2) |
-| `subscriptions/listen` where the connection is the stream: stdio, unix, WebSocket | **192** | `tests/bote_listen_line.tcyr` (3.7.3) |
+| MCP 2026-07-28 on HTTP, each clause on the real handlers over a socketpair; Protected Resource Metadata; the 403 for a missing scope | **2000** | `tests/bote_http_era.tcyr` |
+| A `jwks_uri`: what it may be, and real fetches from a child, and in this process as on agnos | **53** | `tests/bote_jwks.tcyr` |
+| JWT — HS256, RS256, ES256, JWK Sets, exact `alg`, `crit`, `exp`, `nbf`, `aud`, `iss`, algorithm confusion, scopes, tokens already verified, keys from a source, no heap (mutation-proven) | **518** | `tests/bote_jwt.tcyr` |
+| `libro_tools` incl. tampered-chain decode + populated-chain proof + CallToolResults, the retention guard, RFC 3339 timestamps, schemas, integers as validated, audit identity | **103** | `tests/bote_libro_tools.tcyr` |
+| `subscriptions/listen`: the filter, and real streams on the three HTTP handlers | **225** | `tests/bote_listen.tcyr` (3.7.2) |
+| `subscriptions/listen` where the connection is the stream: stdio, unix, WebSocket | **193** | `tests/bote_listen_line.tcyr` (3.7.3) |
 | Titles, icons, serverInfo's details and instructions: the checks, every list's bytes, the heap | **107** | `tests/bote_display.tcyr` (3.8.1) |
 | Operational logging over sakshi | **50** | `tests/bote_log.tcyr` |
-| A tool's outputSchema: registration, the 2025-11-25 form, `tools/list`, each result judged and shaped on both revisions, the audit, the heap | **240** | `tests/bote_output.tcyr` (3.8.0) |
-| Multi round-trip requests: what a handler reads and returns, `-32021`, each refusal, the sealed state and its sealer, every method and revision, the heap | **102** | `tests/bote_input.tcyr` (3.8.2) |
+| A tool's outputSchema: registration, the 2025-11-25 form, `tools/list`, each result judged and shaped on both revisions, the audit, the heap | **267** | `tests/bote_output.tcyr` (3.8.0) |
+| Multi round-trip requests: what a handler reads and returns, `-32021`, each refusal, the sealed state and its sealer, every method and revision, the heap | **148** | `tests/bote_input.tcyr` (3.8.2) |
+| An inputSchema as its own JSON: what registration reads and refuses, the list, the heap | **103** | `tests/bote_tool_schema.tcyr` (3.8.3) |
+| One walk of a value: the counting keywords, `additionalProperties`, paths, the heap | **125** | `tests/bote_schema_walk.tcyr` (3.8.5) |
+| A request naming a key twice, or one that is no text, refused on every path | **94** | `tests/bote_request_keys.tcyr` (3.8.6) |
+| `const`, `enum` of any value, `uniqueItems` and type arrays, by JSON Schema's equality | **92** | `tests/bote_schema_eq.tcyr` (3.8.7) |
+| `prefixItems`, `contains`, `propertyNames` and the dependent keywords; quiet judgements | **79** | `tests/bote_schema_parts.tcyr` (3.8.8) |
+| `allOf`, `anyOf`, `oneOf`, `not`, `if` / `then` / `else`; the budget; keywords by dialect | **135** | `tests/bote_schema_comp.tcyr` (3.8.9) |
+| `$ref` within its document, registration's refusals, the depth, `$id` as the client reads it | **266** | `tests/bote_schema_ref.tcyr` (3.8.10) |
+| The pattern engine: syntax, matching as ECMA-262 does, linear time and compile | **229** | `tests/bote_regex.tcyr` (3.8.11) |
+| `pattern`, `multipleOf` and `patternProperties` through the schema | **157** | `tests/bote_schema_pattern.tcyr` (3.8.11) |
+| Every `format`, as the official client's own validator judges it | **372** | `tests/bote_format.tcyr` (3.8.13) |
+| `$dynamicRef` and `$recursiveRef`, where the client and JSON Schema read them alike | **127** | `tests/bote_schema_dyn.tcyr` (3.8.14) |
+| What the client cannot compile, refused; `Object.prototype`'s names and odd counts as it reads them | **133** | `tests/bote_schema_client.tcyr` (3.8.14) |
+| `unevaluatedProperties` and `unevaluatedItems`, as the client judges them; what its count of them gets wrong, refused | **150** | `tests/bote_schema_uneval.tcyr` (3.8.15) |
+| The longest line stdio and the Unix transport take, and the buffer behind it | **59** | `tests/bote_line_limit.tcyr` (3.9.0) |
+| What one message makes and a later one reads, made inside an embedder's allocation scope | **21** | `tests/bote_alloc_scope.tcyr` (3.9.0) |
 | RFC 7636 PKCE-S256 | **17** | `tests/bote_pkce.tcyr` |
 | Progress on a request's own stream: the writer, stdio, unix, WebSocket, HTTP's SSE response | **110** | `tests/bote_progress.tcyr` (3.7.6) |
 | Sandbox runner adapter | **13** | `tests/bote_sandbox.tcyr` |
 | Streamable HTTP — event ids, resumption, per-session outbound, drain selection, a full store's refusal, the piggyback's `Accept` | **64** | `tests/bote_streamable.tcyr` |
-| bote on worker threads — each case driven from several threads at once (3.7.0); bote's own tools and registering while serving (3.7.1) | **81** | `tests/bote_threads.tcyr` |
-| Unix transport — sockaddr, accept-error policy, backoff, deadlines, closed-peer write, overlong lines, socket-path refusals | **76** | `tests/bote_transport_unix.tcyr` |
-| `web_tools` — scheme guard, SSRF guard (URL and resolved address), HTML stripper, entities, schemas and annotations, outbound deadline, a request in a child | **88** | `tests/bote_web_tools.tcyr` |
-| WebSocket config + wire-up + the send-deadline drop + the upgrade's version check + scopes per frame + the token judged again | **94** | `tests/bote_ws.tcyr` |
-| **Total assertions** | **5680** | + `bote_core_only_smoke.tcyr` (drift guard over `dist/bote-core.cyr`, exit-code driven); all of them also run under `qemu-aarch64` |
-| Hot-path benchmarks | **44** | `tests/bote.bcyr` |
-| Fuzz harnesses | **15** | `fuzz/*.fcyr` (in CI since 3.3.8) |
+| bote on worker threads — each case driven from several threads at once (3.7.0); bote's own tools and registering while serving (3.7.1) | **82** | `tests/bote_threads.tcyr` |
+| Unix transport — sockaddr, accept-error policy, backoff, deadlines, closed-peer write, overlong lines, socket-path refusals | **84** | `tests/bote_transport_unix.tcyr` |
+| `web_tools` — scheme guard, SSRF guard (URL and resolved address), HTML stripper, entities, schemas and annotations, outbound deadline, a request in a child, and in this process as on agnos | **114** | `tests/bote_web_tools.tcyr` |
+| WebSocket config + wire-up + the send-deadline drop + the upgrade's version check + scopes per frame + the token judged again + a control frame the read refuses | **114** | `tests/bote_ws.tcyr` |
+| **Total assertions** | **8217** | + `bote_core_only_smoke.tcyr` (drift guard over `dist/bote-core.cyr`, exit-code driven); all of them also run under `qemu-aarch64` |
+| Hot-path benchmarks | **54** | `tests/bote.bcyr` |
+| Fuzz harnesses | **19** | `fuzz/*.fcyr` (in CI since 3.3.8) |
 | End-to-end transport round trips | 6 (stdio, HTTP, Unix, bridge, streamable, WS) | CI's "Transport smoke" step plus a per-release stdio probe on the built binary |
 
 The Rust archive's conformance suite (`tests/conformance.rs`, tag `0.92.0`, 44 scenarios) is

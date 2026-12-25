@@ -244,10 +244,10 @@ fn main() {
     var cc = _compile_object_body(_cat3("{\"type\":\"object\",\"properties\":{\"list\":", "{\"contains\":{\"required\":[\"id\"],\"properties\":{\"id\":{\"enum\":[\"x\"]}}}}", "}}"));
     var cv = _cat3("{\"list\":", bad, "}");
     assert_eq(vec_len(compiled_validate(cc, cv)), 1, "quiet: through compiled_validate, on the heap...");
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     pi = 0;
     while (pi < 5) { compiled_validate(cc, cv); pi = pi + 1; }
-    assert((alloc_used() - h0) / 5 < 4096, "quiet: ...keeping only its answer, no message per item");
+    assert((_bote_kept() - h0) / 5 < 4096, "quiet: ...keeping only its answer, no message per item");
     # A quiet judgement builds nothing: a 70 KB string not in the enum is judged within the
     # arena's first chunk, where building its message would take another.
     var big = str_builder_new();
@@ -320,10 +320,10 @@ fn main() {
     # ---- the heap ----
     var hm = _msg("tools/call", "\"name\":\"t_parts\",\"arguments\":{\"pair\":[1,\"a\"],\"ids\":[1,2,3],\"m\":{\"abc\":1}}");
     codec_process_message_a(bote_req_begin(), hm, d, 0);
-    var hh = alloc_used();
+    var hh = _bote_kept();
     pi = 0;
     while (pi < 50) { codec_process_message_a(bote_req_begin(), hm, d, 0); pi = pi + 1; }
-    assert_eq(alloc_used() - hh, 0, "heap: fifty refused calls keep nothing");
+    assert_eq(_bote_kept() - hh, 0, "heap: fifty refused calls keep nothing");
     return assert_summary();
 }
 

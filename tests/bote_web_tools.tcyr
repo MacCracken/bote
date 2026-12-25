@@ -5,7 +5,9 @@
 #   - _web_html_to_text  (tag strip, script/style skip, entity decode, whitespace collapse)
 #   - _web_urlencode     (percent-encoding for the search query)
 #   - _web_decode_entity (named + numeric entities)
-# The network handlers (web_fetch/web_search) are exercised live, not here.
+# and, against a loopback server the test forks, what the functions web_fetch and web_search run
+# in a child answer and leave behind (3.9.0). The handlers over a real network are exercised
+# live, not here.
 # Run: cyrius test tests/bote_web_tools.tcyr
 
 include "lib/string.cyr"
@@ -141,14 +143,14 @@ fn _wl_args(a, b, c) {
 fn _wl_heap(fp, args) {
     bote_req_begin();
     fncall2(fp, args, 0);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < 5) {
         bote_req_begin();
         fncall2(fp, args, 0);
         i = i + 1;
     }
-    return (alloc_used() - before) / 5;
+    return (_bote_kept() - before) / 5;
 }
 
 # A cursor over the record `rec`, in the 24 bytes at `cur`.
@@ -180,6 +182,134 @@ fn _wr_search(found, status, text) {
     var c[24];
     return _web_search_result(_wr_cur(r, &c));
 }
+
+#ifndef CYRIUS_TARGET_AGNOS
+# ---- a loopback server, in a process of its own ----------------------------
+var _srv_port = 0;
+
+# Serve `count` connections on a free port of 18800-18899, in a child: `status`, and `body`
+# with its first `@` written as the request's target. The port is in _srv_port; returns the
+# server's pid, or 0.
+fn _serve(status, body, count) {
+    var p = 18800;
+    var lfd = 0 - 1;
+    while (p < 18900 && lfd < 0) {
+        var st, sfd = tcp_socket();
+        if (is_err_result(st) == 1) { return 0; }
+        var bt, bv = sock_bind(sfd, 0x0100007F, p);
+        if (is_err_result(bt) == 0) { lfd = sfd; } else { sock_close(sfd); p = p + 1; }
+    }
+    if (lfd < 0) { return 0; }
+    sock_listen(lfd, 16);
+    _srv_port = p;
+    var pid = sys_fork();
+    if (pid != 0) {
+        sock_close(lfd);
+        return pid;
+    }
+    var buf[4096];
+    var i = 0;
+    while (i < count) {
+        var at, cfd = sock_accept(lfd);
+        if (is_err_result(at) == 0) {
+            var rt, rn = sock_recv(cfd, &buf, 4095);
+            if (is_err_result(rt) == 1) { rn = 0; }
+            store8(&buf + rn, 0);
+            _serve_reply(cfd, status, body, &buf);
+            sock_close(cfd);
+        }
+        i = i + 1;
+    }
+    sys_exit(0);
+    return 0;
+}
+
+fn _serve_reply(cfd, status, body, req) {
+    var bb = str_builder_new();
+    var i = 0;
+    var named = 0;
+    while (load8(body + i) != 0) {
+        var c = load8(body + i);
+        if (c == 64 && named == 0) {
+            var t = 4;                                    # past "GET "
+            while (load8(req + t) > 32) { str_builder_add_byte(bb, load8(req + t)); t = t + 1; }
+            named = 1;
+        } else {
+            str_builder_add_byte(bb, c);
+        }
+        i = i + 1;
+    }
+    var out = str_data(str_builder_build(bb));
+    var hb = str_builder_new();
+    str_builder_add_cstr(hb, "HTTP/1.1 ");
+    str_builder_add_cstr(hb, status);
+    str_builder_add_cstr(hb, "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
+    str_builder_add_int(hb, strlen(out));
+    str_builder_add_cstr(hb, "\r\n\r\n");
+    str_builder_add_cstr(hb, out);
+    var whole = str_data(str_builder_build(hb));
+    return sock_send_all(cfd, whole, strlen(whole));
+}
+
+fn _stop(pid) {
+    var st[8];
+    sys_kill(pid, SIGKILL);
+    sys_waitpid(pid, &st, 0);
+    return 0;
+}
+
+# `http://127.0.0.1:<the server's port>` and `tail`.
+fn _srv_url(tail) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "http://127.0.0.1:");
+    str_builder_add_int(sb, _srv_port);
+    str_builder_add_cstr(sb, tail);
+    return str_data(str_builder_build(sb));
+}
+
+# What `fp(ctx, record)`, called in this process as agnos calls it, leaves here over five calls
+# after one. The last call's record is in the cursor `cur`.
+fn _in_process(fp, ctx, cur) {
+    var before = 0;
+    var i = 0;
+    while (i < 6) {
+        if (i == 1) { before = _bote_kept(); }
+        bote_req_begin();
+        var rec = _bf_rec_new();
+        fncall2(fp, ctx, rec);
+        _wr_cur(rec, cur);
+        i = i + 1;
+    }
+    return _bote_kept() - before;
+}
+
+fn _get_child(url, rec) {
+    var r = _web_get(url);
+    if (r == 0) { return bote_fetch_put_int(rec, 0 - 1); }
+    bote_fetch_put_int(rec, sandhi_http_status(r));
+    return bote_fetch_put_bytes(rec, sandhi_http_body(r), sandhi_http_body_len(r));
+}
+
+# The resolve hook as sandhi asks it for `host`'s IPv6 address, with no embedder's hook.
+fn _hook_v6_child(host, rec) {
+    _web_refused = 0;
+    var p = _web_ssrf_resolve(0, host, SANDHI_RESOLVE_V6);
+    bote_fetch_put_int(rec, p);
+    bote_fetch_put_int(rec, _web_refused);
+    bote_fetch_put_str(rec, _web_refused_addr);
+    _web_refused = 0;
+    return 0;
+}
+
+# web_search's child in this process, for `q` on the server's port and the base's `tail`.
+fn _search_here(q, tail, count, cur) {
+    var ctx[24];
+    store64(&ctx, q);
+    store64(&ctx + 8, _srv_url(tail));
+    store64(&ctx + 16, count);
+    return _in_process(&_web_search_child, &ctx, cur);
+}
+#endif
 
 fn main() {
     alloc_init();
@@ -399,6 +529,68 @@ fn main() {
         BOTE_WEB_TIMEOUT_MS = was_ms;
         sock_close(load64(&sil_slot));
     }
+
+    #ifndef CYRIUS_TARGET_AGNOS
+    # ---------------- what a request leaves in the process that makes it (3.9.0) ----------------
+    # On agnos the function a child would run is run by the server itself, so a byte it takes
+    # from the heap stays for good: a web_search kept its whole reply, parsed. Each is called
+    # here as agnos calls it.
+    var ic[24];
+    var pad = alloc(3001);
+    memset(pad, 120, 3000);
+    store8(pad + 3000, 0);
+    var rb = str_builder_new();
+    str_builder_add_cstr(rb, "{\"query\":\"q\",\"results\":[{\"title\":\"@\",\"url\":\"http://r.test/1\",\"content\":\"caf\\u00e9 \\\"q\\\"\"},{\"title\":\"no url\"},{\"url\":\"http://r.test/2\"}");
+    var ri = 0;
+    while (ri < 12) {
+        str_builder_add_cstr(rb, ",{\"title\":\"more\",\"url\":\"http://r.test/3\",\"content\":\"");
+        str_builder_add_cstr(rb, pad);
+        str_builder_add_cstr(rb, "\"}");
+        ri = ri + 1;
+    }
+    str_builder_add_cstr(rb, "]}");
+    var spid = _serve("200 OK", str_data(str_builder_build(rb)), 18);
+    assert(spid > 0, "in process: a loopback server");
+    assert_eq(_search_here("a b&c", "/", 10, &ic), 0, "in process: web_search keeps nothing of 36 KB of results");
+    assert_eq(bote_fetch_int(&ic), WEB_SEARCH_DONE, "in process: ...which it found");
+    var it = bote_fetch_str(&ic, 0);
+    var want = "1. /search?q=a%20b%26c&format=json\n   http://r.test/1\n   caf\xc3\xa9 \"q\"\n\n2. \n   http://r.test/2\n\n3. more\n   http://r.test/3\n   xxx";
+    assert(it != 0 && memeq(it, want, strlen(want)) == 1, "in process: ...for the query as sent, an entry without a url left out");
+    assert(it != 0 && _lc_has(it, "\n\n10. more\n") == 1 && _lc_has(it, "\n\n11. ") == 0, "in process: ...as many as were asked for");
+    assert_eq(_search_here("a", "", 1, &ic), 0, "in process: ...on a base with no slash at its end");
+    assert_eq(bote_fetch_int(&ic), WEB_SEARCH_DONE, "in process: ...found too");
+    it = bote_fetch_str(&ic, 0);
+    assert(it != 0 && streq(it, "1. /search?q=a&format=json\n   http://r.test/1\n   caf\xc3\xa9 \"q\"\n\n") == 1, "in process: ...with one slash, and one result for a count of 1");
+    assert_eq(_in_process(&_get_child, _srv_url("/page"), &ic), 0, "in process: a GET keeps nothing");
+    assert_eq(bote_fetch_int(&ic), 200, "in process: ...of a 200");
+    _stop(spid);
+    spid = _serve("503 Service Unavailable", "{}", 6);
+    assert_eq(_search_here("a", "", 5, &ic), 0, "in process: a search answered 503 keeps nothing");
+    assert(bote_fetch_int(&ic) == WEB_SEARCH_STATUS && bote_fetch_int(&ic) == 503, "in process: ...and says so");
+    _stop(spid);
+    spid = _serve("200 OK", "{\"results\":[{\"url\":\"http://r.test/1\"},", 6);
+    assert_eq(_search_here("a", "", 5, &ic), 0, "in process: a reply cut short keeps nothing");
+    assert_eq(bote_fetch_int(&ic), WEB_SEARCH_UNPARSED, "in process: ...and does not parse");
+    _stop(spid);
+    spid = _serve("200 OK", "{\"answers\":[\"none\"]}", 6);
+    assert_eq(_search_here("a", "", 5, &ic), 0, "in process: a reply without results keeps nothing");
+    assert_eq(bote_fetch_int(&ic), WEB_SEARCH_NO_RESULTS, "in process: ...and says there is no array");
+    _stop(spid);
+    assert_eq(_search_here("a", "", 5, &ic), 0, "in process: a search with nobody listening keeps nothing");
+    assert_eq(bote_fetch_int(&ic), WEB_SEARCH_UNREACHED, "in process: ...and is unreached");
+    # The guard's refusals, on each family, by sandhi's own lookup and by an embedder's hook.
+    assert_eq(_in_process(&_web_fetch_child, "http://localhost:1/", &ic), 0, "in process: a page whose name is this host keeps nothing");
+    assert_eq(bote_fetch_int(&ic), SSRF_LOOPBACK, "in process: ...refused");
+    bote_fetch_str(&ic, 0);
+    assert(streq(bote_fetch_str(&ic, 0), "127.0.0.1") == 1, "in process: ...by its address");
+    assert_eq(_in_process(&_hook_v6_child, "localhost", &ic), 0, "in process: ...nor does its IPv6 address");
+    assert(bote_fetch_int(&ic) == 0 && bote_fetch_int(&ic) == SSRF_LOOPBACK, "in process: ...refused");
+    assert(streq(bote_fetch_str(&ic, 0), "0:0:0:0:0:0:0:1") == 1, "in process: ...as ::1");
+    sandhi_client_set_resolver(&_fake_resolver, 0);
+    assert_eq(_in_process(&_web_fetch_child, "http://v6only.test/", &ic), 0, "in process: a page an embedder's hook places at fd00::1 keeps nothing");
+    assert_eq(bote_fetch_int(&ic), SSRF_PRIVATE, "in process: ...refused");
+    sandhi_client_clear_resolver();
+    #endif
 
     return assert_summary();
 }

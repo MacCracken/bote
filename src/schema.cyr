@@ -27,13 +27,14 @@ enum SchemaTypeTag {
 # once for the process and published by compare-and-swap, where through 3.8.14 every
 # registration made them again on the heap and kept them (18 KB a call): slots 0 to 7 the word
 # lists (_sch_words_c), 8 to 10 the kinds maps of 2020-12, 2019-09 and the draft-07 engine.
+# (3.9.0) They are made on fl_allocator(), which no alloc_push scope or alloc_reset takes back.
 var _sch_wc[96];
 
 fn _sch_words_c(i, list) {
     var slot = &_sch_wc + i * 8;
     var w = load64(slot);
     if (w != 0) { return w; }
-    w = _reg_words(list);
+    w = _reg_words_a(fl_allocator(), list);
     if (atomic_cas(slot, 0, w) == 0) { w = load64(slot); }
     return w;
 }
@@ -2164,27 +2165,27 @@ fn _sch_kinds_map_c(d) {
     var slot = &_sch_wc + i * 8;
     var m = load64(slot);
     if (m != 0) { return m; }
-    m = _sch_kinds_map(d);
+    m = _sch_kinds_map(fl_allocator(), d);
     if (atomic_cas(slot, 0, m) == 0) { m = load64(slot); }
     return m;
 }
 
-fn _sch_kinds_map(d) {
-    var m = map_new();
-    _sch_kinds_add(m, BOTE_SCH_KINDS_ALL);
-    if (d == 2019) { _sch_kinds_add(m, BOTE_SCH_KINDS_2019); }
-    elif (d == 2020) { _sch_kinds_add(m, BOTE_SCH_KINDS_2020); }
-    else { _sch_kinds_add(m, BOTE_SCH_KINDS_07); }
+fn _sch_kinds_map(a, d) {
+    var m = map_new_a(a);
+    _sch_kinds_add(a, m, BOTE_SCH_KINDS_ALL);
+    if (d == 2019) { _sch_kinds_add(a, m, BOTE_SCH_KINDS_2019); }
+    elif (d == 2020) { _sch_kinds_add(a, m, BOTE_SCH_KINDS_2020); }
+    else { _sch_kinds_add(a, m, BOTE_SCH_KINDS_07); }
     return m;
 }
 
-fn _sch_kinds_add(m, list) {
-    var ws = _reg_words(list);
+fn _sch_kinds_add(a, m, list) {
+    var ws = _reg_words_a(a, list);
     var i = 0;
     while (i < vec_len(ws)) {
         var w = vec_get(ws, i);
         var c = strchr(w, 58);
-        map_set(m, _slice_cstr(default_alloc(), w, 0, c), w + c + 1);
+        map_set_a(a, m, _slice_cstr(a, w, 0, c), w + c + 1);
         i = i + 1;
     }
     return 0;

@@ -736,20 +736,24 @@ fn ssrf_classify_ipv6_bytes(p) {
 }
 
 # Dotted-quad text of a packed IPv4 address, for a log line.
-fn ssrf_ipv4_addr_str(addr) {
-    var sb = str_builder_new();
+fn ssrf_ipv4_addr_str(addr) { return _ssrf_ipv4_addr_str_a(default_alloc(), addr); }
+
+fn _ssrf_ipv4_addr_str_a(a, addr) {
+    var sb = str_builder_new_a(a);
     var k = 0;
     while (k < 4) {
         if (k > 0) { str_builder_add_cstr(sb, "."); }
         str_builder_add_int(sb, (addr >> (k * 8)) & 0xFF);
         k = k + 1;
     }
-    return str_data(str_builder_build(sb));
+    return str_data(str_builder_build_a(a, sb));
 }
 
 # Uncompressed hex text of 16 IPv6 bytes (`fe80:0:0:0:0:0:0:1`), for a log line.
-fn ssrf_ipv6_bytes_str(p) {
-    var out = alloc(40);
+fn ssrf_ipv6_bytes_str(p) { return _ssrf_ipv6_bytes_str_a(default_alloc(), p); }
+
+fn _ssrf_ipv6_bytes_str_a(a, p) {
+    var out = alloc_via(a, 40);
     var hex = "0123456789abcdef";
     var o = 0;
     var g = 0;

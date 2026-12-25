@@ -262,14 +262,14 @@ fn main() {
     var big_n = strlen(big_req);
     bote_req_begin();
     auth_bearer_extract(big_req, big_n);
-    var before = alloc_used();
+    var before = _bote_kept();
     var bri = 0;
     while (bri < 50) {
         bote_req_begin();
         auth_bearer_extract(big_req, big_n);
         bri = bri + 1;
     }
-    assert_eq(alloc_used() - before, 0, "arena: reading a 60 KB token leaves no heap");
+    assert_eq(_bote_kept() - before, 0, "arena: reading a 60 KB token leaves no heap");
     var keep_req = _make_req("Bearer kept-token");
     var keep_slot[8];
     bote_req_begin();
@@ -352,9 +352,9 @@ fn main() {
     var c_req = _make_req("Bearer on-the-arena");
     var c_slot[8];
     bote_req_begin();
-    var c_used = alloc_used();
+    var c_used = _bote_kept();
     assert_eq(auth_bearer_check_c(0, c_req, strlen(c_req), &auth_validator_allow_all, 0, &c_slot, 0), 0, "one message: accepted");
-    assert_eq(alloc_used(), c_used, "one message: the token stays on the arena");
+    assert_eq(_bote_kept(), c_used, "one message: the token stays on the arena");
     var c_kept = bote_req_claims_kept(load64(&c_slot));
     assert(c_kept != load64(&c_slot), "one message: a handler gets a copy");
     assert(streq(c_kept, "on-the-arena") == 1, "one message: ...of the token");
@@ -369,9 +369,9 @@ fn main() {
     bote_req_begin();
     assert_eq(bote_req_kept(), 0, "kept: a new message starts with none");
     bote_req_note_token_kept(tokx, k1);
-    var ku = alloc_used();
+    var ku = _bote_kept();
     assert_eq(bote_req_claims_kept(tokx), k1, "kept: a later message hands over that copy");
-    assert_eq(alloc_used(), ku, "kept: ...and makes no other");
+    assert_eq(_bote_kept(), ku, "kept: ...and makes no other");
     bote_req_note_token(tokx);
     assert_eq(bote_req_kept(), 0, "kept: bote_req_note_token starts with none");
 

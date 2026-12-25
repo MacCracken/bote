@@ -51,7 +51,7 @@ apps don't each reimplement the same protocol.
 | **Typed MCP content blocks** — text / image / audio / resource / resource_link / blob | ✅ |
 | **`HostRegistry` + SSRF guard** — IPv4 + IPv6 blocklists for loopback, private, link-local, cloud-metadata | ✅ |
 | **Audit / events sinks** — fn-pointer + ctx adapters, libro + majra wired | ✅ |
-| **Streaming primitives** — `ProgressUpdate`, `CancellationToken`, progress notifications | data layer ✅ / streamable on worker threads ✅ (3.7.0) / `subscriptions/listen` ✅ (3.7.2–3.7.4) / cancellation ✅ (3.7.5) / progress on a request's stream ⏳ (roadmap 3.7.6) |
+| **Streaming primitives** — `ProgressUpdate`, `CancellationToken`, progress notifications | data layer ✅ / streamable on worker threads ✅ (3.7.0) / `subscriptions/listen` ✅ (3.7.2–3.7.4) / cancellation ✅ (3.7.5) / progress on a request's stream ✅ (3.7.6) |
 | **OAuth 2.1 substrate** — bearer (RFC 6750), Protected Resource Metadata (RFC 9728), JWT access tokens, HS256, RS256 and ES256, with audience, issuer, `exp` and `nbf` checks (RFC 8707, RFC 7519), PKCE-S256 helpers | ✅ |
 | **Sandbox runner** — fn-pointer + ctx adapter (kavach-shaped), noop default | ✅ in `dist/bote.cyr` (3.3.13); not in the core bundle |
 
@@ -440,6 +440,22 @@ process, which is killed at that deadline, DNS lookup included. All take millise
 BOTE_SEND_TIMEOUT_MS=10000 BOTE_UNIX_IDLE_MS=60000 ./build/bote unix /run/bote.sock
 ```
 
+### The longest line
+
+On stdio and a Unix socket a message is a line, of at most 131,072 bytes with its newline. A longer one is answered
+with `-32700`, "line too long", and skipped; the connection goes on. An embedder that needs more (a tool taking an
+image as base64, say) sets the limit before it serves:
+
+```cyr
+transport_stdio_with_max_line(8388608);   # or transport_unix_with_max_line
+transport_stdio_run(dispatcher);
+```
+
+Each returns the limit in force, which a value below 1 leaves as it was. The read buffer still starts at 131,072 bytes
+and grows only when a line needs it, as far as the limit, so a larger limit costs a server whose lines stay short
+nothing. The buffer that held a long line is kept for the next, and the request arena, which holds what a message is
+parsed into, grows with the longest message as well.
+
 ### Logging
 
 bote logs through [sakshi](https://github.com/MacCracken/sakshi) to **stderr** — never stdout,
@@ -591,7 +607,7 @@ src/fs_tools.cyr           fs_write / fs_read / fs_mkdir (BOTE_FS_ROOT-confined)
 src/web_tools.cyr          web_fetch / web_search (SearXNG)
 src/fetch.cyr              An outbound request made in a child, with a deadline
 src/jwks.cyr               A JWK Set fetched from a jwks_uri
-src/conn.cyr               Per-connection deadlines, the serve entry, worker threads
+src/conn.cyr               Per-connection deadlines, a line's buffer, the serve entry, worker threads
 src/http_era.cyr           Which MCP revision an HTTP POST belongs to, and the 2026-07-28 header checks
 src/oauth_metadata.cyr     OAuth 2.0 Protected Resource Metadata (RFC 9728) and the scope gate
 src/listen.cyr             subscriptions/listen streams, held by one thread off the serving ones
@@ -610,7 +626,7 @@ Cross-project deps **libro and majra** are git-pinned via
 `[deps.<name>]` in `cyrius.cyml`. Two consumer bundles ship in `dist/`:
 `bote.cyr` (full, 41 modules) and `bote-core.cyr` (core 15,
 transport-free) — see [DEPS-PATTERN.md](DEPS-PATTERN.md). Both state
-**cyrius ≥ 6.7.13** on the `# Minimum cyrius:` line near the top of each (`bote-core.cyr` alone still builds from 6.7.2);
+**cyrius ≥ 6.7.21** on the `# Minimum cyrius:` line near the top of each;
 a repo that copies the core bundle rather than pinning it must also declare
 `sakshi`.
 
@@ -618,9 +634,9 @@ a repo that copies the core bundle rather than pinning it must also declare
 
 ## Verification
 
-### Tests — 8070 total across thirty-nine files (+ a core-only drift smoke)
+### Tests — 8217 total across forty-one files (+ a core-only drift smoke)
 
-Green on **x86_64 and aarch64** (`cyrius test --aarch64 <file>`; all 8070 run under `qemu-aarch64`). Every entry and every test / bench / fuzz unit also compiles for the **agnos** target (`cyrius build --agnos`) with zero undefined functions — CI-gated since 3.3.12; the Unix transport fail-closes there, agnos having no `AF_UNIX`.
+Green on **x86_64 and aarch64** (`cyrius test --aarch64 <file>`; all 8217 run under `qemu-aarch64`). Every entry and every test / bench / fuzz unit also compiles for the **agnos** target (`cyrius build --agnos`) with zero undefined functions — CI-gated since 3.3.12; the Unix transport fail-closes there, agnos having no `AF_UNIX`.
 
 ```sh
 cyrius test tests/bote.tcyr               # 991 — core protocol/dispatch/codec/schema/session/transports
@@ -632,20 +648,20 @@ cyrius test tests/bote_fetch.tcyr         # 62 — a request made in a child: th
 cyrius test tests/bote_fs_tools.tcyr      # 78 — fs_write / fs_read / fs_mkdir
 cyrius test tests/bote_host.tcyr          # 207 — host registry + SSRF guard (IPv4 + IPv6)
 cyrius test tests/bote_http_era.tcyr      # 2000 — MCP 2026-07-28 on HTTP, on the real handlers, and the 403 for a missing scope
-cyrius test tests/bote_jwks.tcyr          # 49 — a jwks_uri: what it may be, and real fetches from a child
-cyrius test tests/bote_jwt.tcyr           # 510 — JWT: HS256, RS256, ES256, JWK Sets, every claim enforcement, scopes, tokens already verified, keys from a source
+cyrius test tests/bote_jwks.tcyr          # 53 — a jwks_uri: what it may be, and real fetches from a child
+cyrius test tests/bote_jwt.tcyr           # 518 — JWT: HS256, RS256, ES256, JWK Sets, every claim enforcement, scopes, tokens already verified, keys from a source
 cyrius test tests/bote_libro_tools.tcyr   # 103 — libro_tools wrappers
-cyrius test tests/bote_listen.tcyr        # 224 — subscriptions/listen: the filter, and real streams on the three HTTP handlers
+cyrius test tests/bote_listen.tcyr        # 225 — subscriptions/listen: the filter, and real streams on the three HTTP handlers
 cyrius test tests/bote_listen_line.tcyr   # 193 — subscriptions/listen where the connection is the stream: stdio, unix, WebSocket
 cyrius test tests/bote_log.tcyr           # 50 — sakshi logging: levels, line bytes, escaping, truncation
 cyrius test tests/bote_display.tcyr       # 107 — titles, icons, serverInfo's details and instructions: the checks, each list, the heap
-cyrius test tests/bote_output.tcyr        # 264 — outputSchema: registration, the 2025-11-25 form, tools/list, each result judged and shaped, the heap
+cyrius test tests/bote_output.tcyr        # 267 — outputSchema: registration, the 2025-11-25 form, tools/list, each result judged and shaped, the heap
 cyrius test tests/bote_input.tcyr         # 148 — multi round-trip requests: what a handler reads and returns, -32021, the sealed state and its binding, the heap
 cyrius test tests/bote_tool_schema.tcyr   # 103 — an inputSchema as its own JSON: what registration reads and refuses, the list, the heap
-cyrius test tests/bote_schema_walk.tcyr   # 124 — one walk of a value: the counting keywords, additionalProperties, paths, the heap
-cyrius test tests/bote_request_keys.tcyr  # 92 — a request naming a key twice, or one that is no text, refused on every path
+cyrius test tests/bote_schema_walk.tcyr   # 125 — one walk of a value: the counting keywords, additionalProperties, paths, the heap
+cyrius test tests/bote_request_keys.tcyr  # 94 — a request naming a key twice, or one that is no text, refused on every path
 cyrius test tests/bote_schema_eq.tcyr     # 92 — const, enum of any value, uniqueItems and type arrays, by JSON Schema's equality
-cyrius test tests/bote_schema_parts.tcyr  # 77 — prefixItems, contains, propertyNames and the dependent keywords; quiet judgements
+cyrius test tests/bote_schema_parts.tcyr  # 79 — prefixItems, contains, propertyNames and the dependent keywords; quiet judgements
 cyrius test tests/bote_schema_comp.tcyr   # 135 — allOf, anyOf, oneOf, not, if / then / else; the budget; keywords by dialect
 cyrius test tests/bote_schema_ref.tcyr    # 266 — $ref within its document, registration's refusals, the depth, $id as the client reads it
 cyrius test tests/bote_regex.tcyr         # 229 — the pattern engine: syntax, matching as ECMA-262 does, linear time and compile
@@ -659,9 +675,11 @@ cyrius test tests/bote_pkce.tcyr          # 17 — RFC 7636 PKCE-S256
 cyrius test tests/bote_sandbox.tcyr       # 13 — kavach-shaped runner adapter
 cyrius test tests/bote_streamable.tcyr    # 64 — Streamable HTTP / SSE internals
 cyrius test tests/bote_threads.tcyr       # 82 — bote on worker threads: each case from several threads at once
-cyrius test tests/bote_transport_unix.tcyr # 76 — Unix transport: sockaddr, accept-error policy, backoff, deadlines, closed-peer write
-cyrius test tests/bote_web_tools.tcyr     # 88 — web_fetch / web_search + the SSRF guard (URL and resolved address) + their records
-cyrius test tests/bote_ws.tcyr            # 94 — WebSocket config + wire-up + the send-deadline drop + scopes per frame + what an upgrade and a connection keep
+cyrius test tests/bote_line_limit.tcyr    # 59 — the longest line stdio and the Unix transport take, and the buffer behind it
+cyrius test tests/bote_alloc_scope.tcyr   # 21 — what one message makes and a later one reads, made inside an embedder's allocation scope
+cyrius test tests/bote_transport_unix.tcyr # 84 — Unix transport: sockaddr, accept-error policy, backoff, deadlines, closed-peer write
+cyrius test tests/bote_web_tools.tcyr     # 114 — web_fetch / web_search + the SSRF guard (URL and resolved address) + their records and requests
+cyrius test tests/bote_ws.tcyr            # 114 — WebSocket config + wire-up + the send-deadline drop + scopes per frame + what an upgrade and a connection keep
 cyrius test tests/bote_core_only_smoke.tcyr  # drift guard — includes only dist/bote-core.cyr
 ```
 
@@ -671,27 +689,27 @@ cyrius test tests/bote_core_only_smoke.tcyr  # drift guard — includes only dis
 cyrius bench tests/bote.bcyr
 ```
 
-A logged row — bote 3.4.15 on cyrius 6.7.18, single run (1-minute load 8.6), `AMD Ryzen 7 5800H`. The full history, with the host conditions
+A logged row — bote 3.9.0 on cyrius 6.7.24, single run, `AMD Ryzen 7 5800H`, clocked by the thread's processor time because the host was busy (load about 60). A quiet host gives lower figures. The full history, with the host conditions
 each block was taken under, is [`benches/history.log`](benches/history.log).
 
 | Hot path | Avg |
 |---|---|
-| `dispatch_initialize` | ~1.55 µs |
-| `dispatch_tools_list` | ~1.70 µs |
-| `dispatch_tools_call` (no audit / event sink) | ~2.23 µs |
-| `dispatch_tools_call_result` (a handler returning a CallToolResult) | ~2.06 µs |
-| `jsonx_get_str_flat` | ~183 ns |
-| `jsonx_get_raw_nested` | ~455 ns |
-| `jsonx_valid_request` | ~585 ns |
-| `codec_parse_request` | ~953 ns |
-| `codec_serialize_response` | ~210 ns |
-| `codec_process_message` (full pipeline) | ~4.19 µs |
-| `validate_compiled_simple` | ~491 ns |
-| `validate_compiled_nested` | ~1.99 µs |
-| `schema_compile_simple` | ~2.83 µs |
-| `schema_compile_nested` | ~6.43 µs |
-| `auth_bearer_check_unset` | ~8 ns |
-| `auth_bearer_check_set` | ~851 ns |
+| `dispatch_initialize` | ~2.22 µs |
+| `dispatch_tools_list` | ~2.01 µs |
+| `dispatch_tools_call` (no audit / event sink) | ~3.69 µs |
+| `dispatch_tools_call_result` (a handler returning a CallToolResult) | ~3.21 µs |
+| `jsonx_get_str_flat` | ~203 ns |
+| `jsonx_get_raw_nested` | ~545 ns |
+| `jsonx_valid_request` | ~759 ns |
+| `codec_parse_request` | ~1.22 µs |
+| `codec_serialize_response` | ~264 ns |
+| `codec_process_message` (full pipeline) | ~6.41 µs |
+| `validate_compiled_simple` | ~741 ns |
+| `validate_compiled_nested` | ~1.63 µs |
+| `schema_compile_simple` | ~22.65 µs |
+| `schema_compile_nested` | ~54.85 µs |
+| `auth_bearer_check_unset` | ~9 ns |
+| `auth_bearer_check_set` | ~1.21 µs |
 
 > A single row is an illustration, not a measurement: run-to-run swings of
 > 5–10 % on the sub-microsecond rows are host state, and a one-byte shift in
@@ -701,7 +719,7 @@ each block was taken under, is [`benches/history.log`](benches/history.log).
 > logging added at no measurable cost; 3.4.1, where an unobserved `tools/call`
 > stopped making two `clock_gettime` syscalls, 1.35 µs each on this host; 3.3.17 for 6.6.14 → 6.6.20, where
 > `jsonx_get_str_flat`'s +16% is identical code sitting 4 bytes later in
-> its cache line; 3.4.11 for 6.7.9 → 6.7.18: a wash on the full pipeline; 3.4.15, the closeout: the full pipeline 30% faster, and a single-key lookup slower for going through the one scanner). Numbers across toolchain lines are not comparable — the
+> its cache line; 3.4.11 for 6.7.9 → 6.7.18: a wash on the full pipeline; 3.4.15, the closeout: the full pipeline 30% faster, and a single-key lookup slower for going through the one scanner; 3.9.0 for 6.7.18 → 6.7.24: half the rows take more than 45% less time). Numbers across toolchain lines are not comparable — the
 > 6.6.x emitter moved `dispatch_tools_call` and `codec_process_message`
 > well below their 6.5.x figures.
 
@@ -726,6 +744,7 @@ cyrius fuzz fuzz/output_shape.fcyr
 cyrius fuzz fuzz/input_schema.fcyr
 cyrius fuzz fuzz/schema_walk.fcyr
 cyrius fuzz fuzz/request_keys.fcyr
+cyrius fuzz fuzz/regex.fcyr
 # 1 passed, 0 failed each
 ```
 
@@ -748,11 +767,11 @@ the same surface.
 | Doc | Topic |
 |---|---|
 | [docs/architecture/overview.md](docs/architecture/overview.md) | Module map, data flow, six-transport surface |
-| [docs/development/roadmap.md](docs/development/roadmap.md) | Forward-facing only: next patch, 3.4.x → 3.6.x, open decisions, 4.0 criteria |
+| [docs/development/roadmap.md](docs/development/roadmap.md) | Forward-facing only: the next patch, the tool surface, bote's own rules, open decisions, 4.0 criteria |
 | [docs/spec-compliance.md](docs/spec-compliance.md) | MCP conformance matrix, 2025-11-25 and 2026-07-28 |
 | [docs/benchmarks-rust-v-cyrius.md](docs/benchmarks-rust-v-cyrius.md) | Side-by-side performance: Rust v0.92.0 vs Cyrius |
 | [docs/cyrius-feedback.md](docs/cyrius-feedback.md) | Port-era Cyrius language issues (historical — all resolved by cyrius 4.4.3) |
-| [docs/development/issues/](docs/development/issues/) | Consumer-filed bote issues with their resolutions; every one is closed and lives under `archive/` |
+| [docs/development/issues/](docs/development/issues/) | Consumer-filed bote issues; the closed ones, with their resolutions, are under `archive/` |
 | [docs/resolved-lang-issues.md](docs/resolved-lang-issues.md) | Historical index of bote's upstream cyrius filings and the fix each landed |
 | [DEPS-PATTERN.md](DEPS-PATTERN.md) | Distribution contract (`dist/bote.cyr` / `dist/bote-core.cyr`) |
 | [SECURITY.md](SECURITY.md) | Threat model, reporting policy |

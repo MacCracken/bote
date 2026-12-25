@@ -119,13 +119,13 @@ var ln = alloc(60010);
 memcpy(ln, "a://", 4);
 memset(ln + 4, 46, 60000);
 store8(ln + 60004, 0);
-var before = alloc_used();
+var before = _bote_kept();
 var hi = 0;
 while (hi < 5) {
     if (resource_template_matches("a://{x}.json", ln) != 0) { sys_exit(10); }
     if (resource_template_matches("{a}/{b}", ln) != 0) { sys_exit(10); }
     hi = hi + 1;
 }
-if (alloc_used() != before) { sys_exit(30); }
+if (_bote_kept() != before) { sys_exit(30); }
 
 sys_exit(0);

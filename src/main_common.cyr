@@ -532,11 +532,10 @@ fn bote_main_conn_from_env() {
 }
 
 # BOTE_WORKERS (3.7.0): how many worker threads `bote streamable` serves on, from 0 to
-# BOTE_WORKERS_MAX, 4 when unset; 0 is the one serving loop it had before. The bound is
-# sigil's 64 crypto lanes: an ES256 verify holds one while it runs, and no other thread of
-# bote's keeps one (through 3.7.1 a thread that loaded an EC key did), so 64 workers cannot
-# run out. A value that is not a count keeps 4 with a WARN, one past the bound is held to
-# it with a WARN. Logged at INFO.
+# BOTE_WORKERS_MAX, 4 when unset; 0 is the one serving loop it had before. The bound keeps
+# a mistyped count from making a stack and a request arena for each of a million threads. It
+# was sigil's 64 crypto lanes until sigil 3.14.0 did away with them. A value that is not a
+# count keeps 4 with a WARN, one past the bound is held to it with a WARN. Logged at INFO.
 var BOTE_WORKERS_DEFAULT = 4;
 var BOTE_WORKERS_MAX = 64;
 

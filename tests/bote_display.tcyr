@@ -414,18 +414,18 @@ fn main() {
     while (mi2 < vec_len(msgs)) {
         var mm = vec_get(msgs, mi2);
         codec_process_message_a(bote_req_begin(), mm, hd, 0);
-        var h0 = alloc_used();
+        var h0 = _bote_kept();
         var k = 0;
         while (k < 10) { codec_process_message_a(bote_req_begin(), mm, hd, 0); k = k + 1; }
-        var kept = alloc_used() - h0;
+        var kept = _bote_kept() - h0;
         if (mi2 == vec_len(msgs) - 1) {
             # A call copies its `args` to the heap for the handler, which may keep them.
             var cm = _msg("tools/call", "\"name\":\"t_long_1\",\"arguments\":{}", 0);
             codec_process_message_a(bote_req_begin(), cm, hd, 0);
-            var c0 = alloc_used();
+            var c0 = _bote_kept();
             k = 0;
             while (k < 10) { codec_process_message_a(bote_req_begin(), cm, hd, 0); k = k + 1; }
-            call_base = alloc_used() - c0;
+            call_base = _bote_kept() - c0;
             kept = kept - call_base;
         }
         assert_eq(kept, 0, _cat("heap: ten of each, every field long, keep nothing: ", vec_get(names, mi2)));

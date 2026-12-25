@@ -137,7 +137,7 @@ fn main() {
     assert(bote_jwks_url_check(0, 0) != 0, "url: none");
     assert(bote_jwks_url_check("https://user:pw@as.example.com/keys", 0) != 0, "url: userinfo");
     assert(bote_jwks_url_check("http://127.0.0.1@evil.example/keys", 0) != 0, "url: userinfo that looks like loopback");
-    assert(bote_jwks_url_check("https://user@as.example.com/keys", 0) != 0, "url: a user alone, which sandhi would read as the host");
+    assert(bote_jwks_url_check("https://user@as.example.com/keys", 0) != 0, "url: a user alone");
     assert(bote_jwks_url_check("https://:443/keys", 0) != 0, "url: a port and no host");
     assert_eq(bote_jwks_url_check("https://as.example.com/keys?x=a@b", 0), 0, "url: an @ past the host is the path's");
     assert(bote_jwks_url_check("https://[::1]/keys", 0) != 0, "url: an IPv6 literal");
@@ -184,7 +184,7 @@ fn main() {
     # What a fetch keeps here: nothing, and nothing for a refresh of the same set.
     bote_req_begin();
     bote_jwks_fetch(src, &why);
-    var used = alloc_used();
+    var used = _bote_kept();
     var i = 0;
     while (i < 10) {
         bote_req_begin();
@@ -192,8 +192,31 @@ fn main() {
         jwt_secret_refresh(s);
         i = i + 1;
     }
-    assert_eq(alloc_used() - used, 0, "fetch heap: ten fetches and ten refreshes of the same set keep nothing");
+    assert_eq(_bote_kept() - used, 0, "fetch heap: ten fetches and ten refreshes of the same set keep nothing");
     assert_eq(_sandhi_client_resolver_fn, 0, "fetch: the resolve hook is the child's alone");
+    _stop(spid);
+    # The child's function called in this process, as agnos calls it (3.9.0): what it takes
+    # from the heap would stay for good.
+    spid = _serve(set_reply, set_len, 6);
+    var isrc = bote_jwks_source_new(_url("/jwks.json"), 0);
+    var irec = 0;
+    var ibefore = 0;
+    i = 0;
+    while (i < 6) {
+        if (i == 1) { ibefore = _bote_kept(); }
+        bote_req_begin();
+        irec = _bf_rec_new();
+        _jwks_child(isrc, irec);
+        i = i + 1;
+    }
+    assert_eq(_bote_kept() - ibefore, 0, "in process: five fetches keep nothing");
+    var icur[24];
+    store64(&icur, load64(irec));
+    store64(&icur + 8, load64(irec + 8));
+    store64(&icur + 16, 0);
+    assert(bote_fetch_int(&icur) == SANDHI_OK && bote_fetch_int(&icur) == 200, "in process: ...each a 200");
+    assert(streq(bote_fetch_str(&icur, 0), JV_JWKS) == 1, "in process: ...with the set, as served");
+    assert_eq(_sandhi_client_resolver_fn, 0, "in process: ...and the resolve hook taken out again");
     _stop(spid);
 
     # A status that is not 200.

@@ -62,12 +62,12 @@ fn _lt_entry_agent_id(e)  { return load64(e + 56); }
 fn _lt_entry_hash(e)      { return load64(e + 72); }
 
 # struct chain — +0 entries(vec), +8 prev_hash(Str), +16 max_capacity,
-# +24 overflow(vec), +32 streaming.
+# +24 overflow(vec), +32 mode, then three slots of the streaming paths.
 #
-# libro 2.8.4 appended the 5th field (`streaming`, chain 32 -> 40
-# bytes) for its new O(1)-memory write-through constructor
-# `chain_new_streaming()`. Appended, not inserted — so the +0 read
-# below is unaffected. bote stands up its chain with plain
+# Every field past the fourth was appended, not inserted (libro 2.8.4,
+# 2.9.0, 2.10.0, 2.11.4), so the +0 read below is unaffected. A chain
+# made with `chain_new_streaming()` retains no entries. bote stands up
+# its chain with plain
 # `chain_new()` (src/main.cyr), which keeps entries retained, which is
 # what the libro_query / export / proof handlers below iterate.
 fn _lt_chain_entries(c)   { return load64(c); }

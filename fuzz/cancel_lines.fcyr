@@ -68,7 +68,7 @@ fn _rand() {
 
 fn _add(a, sb, s) { return str_builder_add_cstr_a(a, sb, s); }
 
-# One byte, as a string on `a`: the builder's own byte add grows on the heap.
+# One byte, as a string on `a`.
 fn _byte(a, sb, c) {
     var p = alloc_via(a, 2);
     store8(p, c);
@@ -216,7 +216,7 @@ var done[8];
 var a0 = bote_req_begin();
 _round(a0, &buf, &blen, &rid, &want, &wdone);
 codec_lines_cancel_a(a0, load64(&buf), load64(&blen), load64(&rid), &done);
-var before = alloc_used();
+var before = _bote_kept();
 var yes = 0;
 var no = 0;
 var round = 0;
@@ -230,7 +230,7 @@ while (round < 30000) {
     else { no = no + 1; }
     round = round + 1;
 }
-if (alloc_used() != before) { sys_exit(20); }
+if (_bote_kept() != before) { sys_exit(20); }
 if (yes < 2000 || no < 2000) { sys_exit(30); }
 
 sys_exit(0);

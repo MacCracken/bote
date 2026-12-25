@@ -230,14 +230,14 @@ fn main() {
     assert(_lc_has(codec_process_message(rmsg, disp, 0), "\"text\":\"x\""), "arena: fs_read through the codec");
     var ar = bote_req_alloc();
     var ar_before = bote_req_arena_bytes(ar);
-    var heap_before = alloc_used();
+    var heap_before = _bote_kept();
     var ri = 0;
     while (ri < 20) {
         codec_process_message(rmsg, disp, 0);
         ri = ri + 1;
     }
     assert_eq(bote_req_arena_bytes(ar), ar_before, "arena: twenty reads, never rewound, add no chunk");
-    assert((alloc_used() - heap_before) / 20 < 4096, "arena: ...and keep only their results");
+    assert((_bote_kept() - heap_before) / 20 < 4096, "arena: ...and keep only their results");
     var bsb = str_builder_new();
     str_builder_add_cstr(bsb, "[");
     var bj = 0;
@@ -292,10 +292,10 @@ fn main() {
     # size: 131 KB for 64 KB of text, where 3.8.3's text block alone, through a growing
     # builder, kept about 139 KB.
     codec_process_message_a(bote_req_begin(), sbm, disp, 0);
-    var sh0 = alloc_used();
+    var sh0 = _bote_kept();
     var shi = 0;
     while (shi < 5) { codec_process_message_a(bote_req_begin(), sbm, disp, 0); shi = shi + 1; }
-    var sper = (alloc_used() - sh0) / 5;
+    var sper = (_bote_kept() - sh0) / 5;
     assert(sper > 2 * 65536 && sper < 2 * 65536 + 1024, "structured: a 64 KB read keeps its result, the text twice, and nothing more");
     _lc_begin();
     fs_tools_register(dispatcher_new(tool_registry_new()));

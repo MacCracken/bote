@@ -797,20 +797,20 @@ fn main() {
     var qbody = _call("1", "t_report", 0);
     _run(d, hbody);
     _run(d, qbody);
-    var h1 = alloc_used();
+    var h1 = _bote_kept();
     var hi = 0;
     while (hi < 10) {
         _run(d, hbody);
         hi = hi + 1;
     }
-    var hrep = alloc_used() - h1;
-    var h2 = alloc_used();
+    var hrep = _bote_kept() - h1;
+    var h2 = _bote_kept();
     hi = 0;
     while (hi < 10) {
         _run(d, qbody);
         hi = hi + 1;
     }
-    assert_eq(hrep, alloc_used() - h2, "heap: three reports a call keep nothing");
+    assert_eq(hrep, _bote_kept() - h2, "heap: three reports a call keep nothing");
 
     # ---------------- two workers ----------------
     bote_conn_arm();

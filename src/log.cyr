@@ -2,16 +2,20 @@
 #
 # ## Before you compile this (it is the first module of both dist bundles)
 #
-# Minimum cyrius: 6.7.13
+# Minimum cyrius: 6.7.21
 #
-#   6.7.13 and later compile both bundles, pass the core-only smoke test and
-#   answer a ping. 6.7.2 through 6.7.12 still compile dist/bote-core.cyr, but
-#   stop on dist/bote.cyr with "undefined variable
-#   'SANDHI_SERVER_FAIL_CONFIG'": its transports need sandhi 1.10.10. 6.7.1 and
-#   earlier stop at the first `const` below, with "expected '=', got
-#   identifier". scripts/bundle-min-cyrius.sh measures this on every installed
-#   toolchain. Re-run it at every pin move, and whenever bote starts using a
-#   newer language feature.
+#   6.7.21 and later compile both bundles, pass the core-only smoke test and
+#   answer a ping. What an earlier one stops with depends on how old it is:
+#     6.7.13 to 6.7.20  "undefined function 'fl_allocator'", which their
+#                       lib/freelist.cyr does not have.
+#     6.7.2 to 6.7.12   the same on dist/bote-core.cyr; on dist/bote.cyr first
+#                       "undefined variable 'SANDHI_SERVER_FAIL_CONFIG'", as
+#                       its transports need sandhi 1.10.10.
+#     6.7.1 and older   "expected identifier, got '-'" in lib/patra.cyr, which
+#                       comes with libro, before either bundle's own code.
+#   scripts/bundle-min-cyrius.sh measures this on the installed toolchains.
+#   Re-run it at every pin move, and whenever bote starts using a newer
+#   language feature or stdlib function.
 #
 #   A copied bundle (src/vendor/bote-core.cyr) rather than a [deps.bote]
 #   pin must also declare "sakshi" in its own [deps] stdlib. This module

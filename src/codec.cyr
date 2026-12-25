@@ -29,7 +29,7 @@ fn _cdc_skip_ws(buf, len, i) {
     return i;
 }
 
-# The two line-framed transports refuse a line that does not fit their buffer:
+# The two line-framed transports refuse a line longer than they take:
 # they answer this once, then skip to its newline. Its tail must not run as a
 # message of its own.
 fn codec_line_too_long() {
@@ -38,12 +38,9 @@ fn codec_line_too_long() {
 
 # The offset just past the first newline in the n bytes at buf, or -1.
 fn codec_line_end(buf, n) {
-    var i = 0;
-    while (i < n) {
-        if (load8(buf + i) == 10) { return i + 1; }
-        i = i + 1;
-    }
-    return 0 - 1;
+    var i = memchr(buf, 10, n);
+    if (i < 0) { return 0 - 1; }
+    return i + 1;
 }
 
 # Parse a JSON-RPC request object (cstr) into a JsonRpcRequest ptr.
@@ -96,8 +93,8 @@ fn codec_serialize_response_a(a, resp) {
     if (id == 0) { id = "null"; }
     var err = resp_error_obj(resp);
     if (err != 0) {
-        # Sized here: a client wrote the id and often the message, and a plain add
-        # past the room it has grows on the heap. An escaped byte is at most six.
+        # Sized here: a client wrote the id and often the message, and a builder that
+        # outgrows its buffer leaves it on `a`. An escaped byte is at most six.
         var msg = rpc_err_message(err);
         var data = rpc_err_data(err);
         var room = 256 + strlen(id);

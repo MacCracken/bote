@@ -15,6 +15,8 @@
 #   - a hostile Origin gets 403 on every HTTP-family mode, a listed one passes,
 #     an empty BOTE_BEARER_TOKENS refuses to start, and the fs tools stay in
 #     their root through a symlink and do not hang on a FIFO (3.4.15);
+#   - a body in chunks is read, and a head that could be framed two ways refused, on
+#     every HTTP-family mode (3.9.0);
 #   - BOTE_TOOL_SCOPES answers a token without a scope with a 403 that names it,
 #     and refuses to start on a name it cannot honour (3.6.3);
 #   - a token seen twice is judged from the cache the second time, BOTE_JWT_CACHE=0
@@ -105,6 +107,30 @@ for m in "18390 /mcp" "18391 /" "18392 /mcp"; do
 done
 c=$(curl -s -o /dev/null -w '%{http_code}' -H 'MCP-Protocol-Version: 2026-07-28' http://127.0.0.1:18392/mcp)
 [ "$c" = "405" ] || err "a modern GET answered $c, not 405"
+
+# How a body is framed (3.9.0), on every HTTP server: one in chunks is read, and a head two
+# readers could frame otherwise is refused, a space before the colon, a folded line, both framings.
+for m in "18390 /mcp" "18391 /" "18392 /mcp"; do
+  read -r p path <<< "$m"
+  r=$(python3 -I -c 'import socket,sys
+port,path=int(sys.argv[1]),sys.argv[2].encode()
+body=sys.argv[3].encode()
+n=str(len(body)).encode()
+ch=b"a\r\n"+body[:10]+b"\r\n%x\r\n"%(len(body)-10)+body[10:]+b"\r\n0\r\n\r\n"
+head=b"POST "+path+b" HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+def ask(rest):
+    s=socket.create_connection(("127.0.0.1",port),5); s.settimeout(5); s.sendall(head+rest); b=b""
+    while True:
+        try: c=s.recv(4096)
+        except OSError: break
+        if not c: break
+        b+=c
+        if b"\r\n\r\n" in b and (not b.startswith(b"HTTP/1.1 200") or b"2025-11-25" in b): break
+    return b.split(b" ")[1].decode()+("+" if b"\"protocolVersion\":\"2025-11-25\"" in b else "")
+print(ask(b"Transfer-Encoding: chunked\r\n\r\n"+ch), ask(b"Transfer-Encoding : chunked\r\n\r\n"+ch),
+      ask(b"X-A: b\r\n c\r\nContent-Length: "+n+b"\r\n\r\n"+body), ask(b"Content-Length: "+n+b"\r\nTransfer-Encoding: chunked\r\n\r\n"+ch))' "$p" "$path" "$INIT" 2>&1)
+  [ "$r" = "200+ 400 400 400" ] || err "$p framings (chunks, space before the colon, folded, both) answered: $r"
+done
 
 # ws: the handshake upgrades.
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
@@ -407,10 +433,12 @@ fi
 # forked from a worker beside the others. BOTE_WORKERS=0 is the one loop it was, which the
 # same held connection stops.
 grep -q 'worker threads workers=4' "$L/strm.err" || err "workers: streamable did not start 4: $(head -3 "$L/strm.err")"
-hold() { python3 -I -c 'import socket,sys,time
+hold() { rm -f "$L/held"; python3 -I -c 'import socket,sys,time
 s=socket.create_connection(("127.0.0.1",int(sys.argv[1])))
 s.sendall(b"POST /mcp HTTP/1.1\r\nHost: x\r\n")
-time.sleep(float(sys.argv[2]))' "$1" "$2" & pids+=($!); sleep 0.2; }
+open(sys.argv[3],"w").close()
+time.sleep(float(sys.argv[2]))' "$1" "$2" "$L/held" & pids+=($!)
+  for _ in $(seq 1 100); do [ -e "$L/held" ] && break; sleep 0.1; done; sleep 0.2; }
 hold 18392 4
 c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "${H[@]}" -d "$INIT" http://127.0.0.1:18392/mcp)
 [ "$c" = "200" ] || err "workers: a held connection kept another client from an answer ($c)"

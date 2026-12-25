@@ -18,6 +18,7 @@ include "lib/bayan.cyr"
 include "lib/sigil.cyr"
 include "lib/chrono.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 
 # 3.2.0: jwt.cyr reads `alg` and `exp` through jsonx's (buf, len)
 # internals rather than a strlen-based cstr API, so jsonx must be
@@ -151,14 +152,14 @@ fn _aud_ok(extra) { return _ok_on(_for_audience(), _claims(extra)); }
 fn _heap_per(tok, s) {
     bote_req_begin();
     auth_validator_jwt_hs256(tok, s);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < 20) {
         bote_req_begin();
         auth_validator_jwt_hs256(tok, s);
         i = i + 1;
     }
-    return (alloc_used() - before) / 20;
+    return (_bote_kept() - before) / 20;
 }
 
 fn _payload_with_exp(secs) {
@@ -216,14 +217,14 @@ fn _in(rules, granted, scope) {
 fn _scope_heap(tok, scope, rules) {
     bote_req_begin();
     jwt_scope_check(tok, scope, rules);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < 20) {
         bote_req_begin();
         jwt_scope_check(tok, scope, rules);
         i = i + 1;
     }
-    return (alloc_used() - before) / 20;
+    return (_bote_kept() - before) / 20;
 }
 
 # 3.6.4: a clock the tests set, and what a token verified from the cache logs.
@@ -341,6 +342,23 @@ fn _ks_hook(ts, level, category, msg, msg_len, sixth) {
     return 0;
 }
 
+# A set of `n` EC keys, the one key under a kid each.
+fn _ks_many_ec(n) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"keys\":[");
+    var i = 0;
+    while (i < n) {
+        if (i > 0) { str_builder_add_cstr(sb, ","); }
+        str_builder_add_cstr(sb, "{\"kid\":\"k");
+        str_builder_add_int(sb, i);
+        str_builder_add_cstr(sb, "\",");
+        str_builder_add_cstr(sb, JV_JWK_EC + 1);
+        i = i + 1;
+    }
+    str_builder_add_cstr(sb, "]}");
+    return str_data(str_builder_build(sb));
+}
+
 # The set of JV_JWKS's keys, last first: the same keys, moved.
 fn _ks_reversed() {
     var a = bote_req_alloc();
@@ -357,9 +375,15 @@ fn _ks_reversed() {
     return str_data(str_builder_build(sb));
 }
 
-var _lane_loaded = 0;
-fn _lane_loader(i) {
-    if (jwt_secret_from_jwks(JV_JWKS) != 0) { _lane_loaded = 1; }
+var _sets_loaded = 0;
+fn _set_loader(i) {
+    if (jwt_secret_from_jwks(JV_JWKS) != 0) { _sets_loaded = _sets_loaded + 1; }
+    return 0;
+}
+
+var _es_took = 0;
+fn _es_taker(i) {
+    _es_took = _taken(JV_ES_GOOD, _jwks_secret());
     return 0;
 }
 
@@ -380,23 +404,25 @@ fn main() {
 
     # 3.7.1: a handle builds the tables its verifies need on the thread making it, so no
     # worker builds one while another forks a fetch that needs it too.
-    assert(atomic_load(&_sha256_inited) != 2 && atomic_load(&_ecq_inited) != 2, "warm: nothing built yet");
+    assert(atomic_load(&_sha256_inited) != 2 && atomic_load(&_p256_inited) != 2, "warm: nothing built yet");
     jwt_secret_new(_KEY);
     assert_eq(atomic_load(&_sha256_inited), 2, "warm: a handle builds SHA-256's");
     jwt_secret_from_jwks(JV_JWKS_ONE_RSA);
-    assert(atomic_load(&_ecq_inited) != 2, "warm: an RSA set builds no P-256");
+    assert(atomic_load(&_p256_inited) != 2, "warm: an RSA set builds no P-256");
     jwt_secret_from_jwks(JV_JWKS_ONE_EC);
     # The tables a key's own checks leave for the first verify to build, on a worker.
-    assert(atomic_load(&_ecq_inited) == 2 && atomic_load(&_p256_ninv_inited) == 2 && atomic_load(&_p256si_inited) == 2,
+    assert(atomic_load(&_ecv_inited) == 2 && atomic_load(&_p256_Gt_inited) == 2,
       "warm: an EC key builds the P-256 tables a verify would");
-    # 3.7.2: and in a scope of sigil's, so the thread keeps none of its crypto lanes: the main
-    # thread kept one for life, one fewer for the workers.
-    assert_eq(crypto_banks_claimed(), 0, "lanes: loading an EC key keeps none");
-    jwt_jwks_check(JV_JWKS);
-    assert_eq(crypto_banks_claimed(), 0, "lanes: nor checking a set");
-    thread_join(thread_create(&_lane_loader, 0));
-    assert_eq(_lane_loaded, 1, "lanes: a thread loaded a set");
-    assert_eq(crypto_banks_claimed(), 0, "lanes: and, gone, holds none for good");
+    # 3.7.2: a thread that loads a set and exits keeps none of sigil's per-thread state. One
+    # that kept some left the 64th such thread, and every one after it, no ES256 verify.
+    var lt = 0;
+    while (lt < 70) {
+        thread_join(thread_create(&_set_loader, 0));
+        lt = lt + 1;
+    }
+    assert_eq(_sets_loaded, 70, "threads: 70, one after another, each load a set and exit");
+    thread_join(thread_create(&_es_taker, 0));
+    assert_eq(_es_took, 1, "threads: and one more still verifies an ES256 token");
     # Built once for the process, not once for each EC key of every set that changes.
     _jwt_p256_warm_fp = &_count_warm;
     jwt_secret_from_jwks(JV_JWKS);
@@ -1148,11 +1174,11 @@ fn main() {
 
     # Public keys: what it is for.
     var ks = _jwks_secret();
-    var es1 = clock_now_ns();
+    var es1 = _cpu_ns();
     assert(auth_validator_jwt(JV_ES_GOOD, ks) != 0, "cache: an ES256 token");
-    var es2 = clock_now_ns();
+    var es2 = _cpu_ns();
     assert(auth_validator_jwt(JV_ES_GOOD, ks) != 0, "cache: ...again");
-    var es3 = clock_now_ns();
+    var es3 = _cpu_ns();
     assert_eq(jwt_secret_cache_hits(ks), 1, "cache: ...from the cache");
     assert(es3 - es2 < (es2 - es1) / 10, "cache: ...in under a tenth of the time");
     assert(auth_validator_jwt(JV_RS_GOOD, ks) != 0 && auth_validator_jwt(JV_RS_GOOD, ks) != 0, "cache: RS256 too");
@@ -1203,9 +1229,9 @@ fn main() {
     assert_eq(jwt_secret_cache_hits(ksx), ks_hits2 + 1, "set: ...from the cache it left alone");
     var ks_rev = _ks_reversed();
     bote_req_begin();
-    var ks_rev_at = alloc_used();
+    var ks_rev_at = _bote_kept();
     jwt_secret_set_jwks(ksx, ks_rev);
-    assert_eq(alloc_used() - ks_rev_at, 0, "set heap: the same keys in another order keep nothing");
+    assert_eq(_bote_kept() - ks_rev_at, 0, "set heap: the same keys in another order keep nothing");
     assert_eq(jwt_secret_set_jwks(ksx, _cat(_cat("{\"keys\":[", JV_JWK_EC), _cat(",", _cat(JV_JWK_EC, "]}")))), 0, "set: a key twice");
     var ks_twice = jwt_secret_keys(ksx);
     assert_eq(jwt_secret_set_jwks(ksx, _set_of(JV_JWK_EC)), 0, "set: ...and then once");
@@ -1248,19 +1274,19 @@ fn main() {
     assert(jwt_secret_set_jwks(jwt_secret_new(_KEY), JV_JWKS) != 0, "set: an HS256 handle takes no keys");
     bote_req_begin();
     jwt_secret_from_jwks("{\"keys\":5}");
-    var fj_at = alloc_used();
+    var fj_at = _bote_kept();
     var fj_i = 0;
     while (fj_i < 5) {
         bote_req_begin();
         jwt_secret_from_jwks("{\"keys\":5}");
         fj_i = fj_i + 1;
     }
-    assert_eq(alloc_used() - fj_at, 0, "from_jwks heap: a refused set keeps nothing, not even a handle");
+    assert_eq(_bote_kept() - fj_at, 0, "from_jwks heap: a refused set keeps nothing, not even a handle");
     var kd = jwt_secret_new(0);
     jwt_secret_set_jwks(kd, JV_JWKS);
     bote_req_begin();
     jwt_secret_set_jwks(kd, JV_JWKS);
-    var kd_used = alloc_used();
+    var kd_used = _bote_kept();
     var kd_i = 0;
     while (kd_i < 5) {
         bote_req_begin();
@@ -1268,12 +1294,34 @@ fn main() {
         jwt_secret_set_jwks(kd, "{\"keys\":[]}");
         kd_i = kd_i + 1;
     }
-    assert_eq(alloc_used() - kd_used, 0, "set heap: the same set, and a refused one, keep nothing");
+    assert_eq(_bote_kept() - kd_used, 0, "set heap: the same set, and a refused one, keep nothing");
     bote_req_begin();
-    var kd_b = alloc_used();
+    var kd_b = _bote_kept();
     jwt_secret_set_jwks(kd, _set_of(JV_JWK_EC));
     jwt_secret_set_jwks(kd, JV_JWKS);
-    assert(alloc_used() - kd_b < 6000, "set heap: a change keeps its keys, under 6 KB for six");
+    assert(_bote_kept() - kd_b < 6000, "set heap: a change keeps its keys, under 6 KB for six");
+    # 3.9.0: with no memory for a key, the list, its room, or the room of a seventeenth, the
+    # set is refused and the keys it had stay.
+    var kf_keys = jwt_secret_keys(kd);
+    var kf_one = _set_of(JV_JWK_EC);
+    var kf_many = _ks_many_ec(17);
+    var kf_n = 0;
+    while (kf_n < 4) {
+        bote_req_begin();
+        var kf_set = kf_one;
+        var kf_at = kf_n;
+        if (kf_n == 3) { kf_set = kf_many; kf_at = 19; }
+        fl_fail_after(kf_at);
+        var kf_why = jwt_secret_set_jwks(kd, kf_set);
+        fl_fail_after(0 - 1);
+        if (kf_why == 0) { kf_why = "taken"; }
+        assert_eq(streq(kf_why, "there is no memory for the keys"), 1, "set memory: with none left, a set is refused");
+        assert_eq(jwt_secret_keys(kd), kf_keys, "set memory: ...and the keys it had stay");
+        kf_n = kf_n + 1;
+    }
+    bote_req_begin();
+    assert_eq(jwt_secret_set_jwks(kd, kf_many), 0, "set memory: with some, seventeen keys are taken");
+    assert_eq(vec_len(jwt_secret_keys(kd)), 17, "set memory: ...all of them");
 
     # The source, on the clock the tests set.
     _bote_jwt_clock = &_tc_clock;
@@ -1461,23 +1509,23 @@ fn main() {
     _taken(JV_RS_GOOD, hp);
     _tc_now = 1001;
     _taken(JV_RS_GOOD, hp);
-    var hp_used = alloc_used();
+    var hp_used = _bote_kept();
     var hp_i = 0;
     while (hp_i < 10) {
         _tc_now = 1002 + hp_i;
         _taken(JV_RS_GOOD, hp);
         hp_i = hp_i + 1;
     }
-    assert_eq(alloc_used() - hp_used, 0, "source heap: ten refreshes of the same set keep nothing");
+    assert_eq(_bote_kept() - hp_used, 0, "source heap: ten refreshes of the same set keep nothing");
     _ks_down = 1;
-    hp_used = alloc_used();
+    hp_used = _bote_kept();
     hp_i = 0;
     while (hp_i < 10) {
         _tc_now = 2000 + hp_i * 2;
         _taken(JV_RS_GOOD, hp);
         hp_i = hp_i + 1;
     }
-    assert_eq(alloc_used() - hp_used, 0, "source heap: ten failed ones keep nothing");
+    assert_eq(_bote_kept() - hp_used, 0, "source heap: ten failed ones keep nothing");
     _ks_down = 0;
     _bote_jwt_clock = 0;
 
@@ -1504,10 +1552,10 @@ fn main() {
     assert_eq(jwt_state_principal(ps, pa, 0), 0, "principal: no claims, none");
     var ptok = _mint_hs256(_HDR, "{\"iss\":\"https://as.example\",\"sub\":\"alice\"}", _KEY);
     jwt_state_principal(ps, bote_req_begin(), ptok);
-    var ph0 = alloc_used();
+    var ph0 = _bote_kept();
     var pi = 0;
     while (pi < 10) { jwt_state_principal(ps, bote_req_begin(), ptok); pi = pi + 1; }
-    assert_eq(alloc_used() - ph0, 0, "principal: ten keep nothing on the heap");
+    assert_eq(_bote_kept() - ph0, 0, "principal: ten keep nothing on the heap");
 
     return assert_summary();
 }

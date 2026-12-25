@@ -5,6 +5,16 @@
 
 var AF_UNIX = 1;
 
+# socket(2)'s and accept4(2)'s close-on-exec flag, one number on both Linux arches: what a
+# handler executes inherits neither the listener nor a client (3.9.0).
+var BOTE_SOCK_CLOEXEC = 524288;
+
+fn _unix_socket() { return sys_socket(AF_UNIX, SOCK_STREAM | BOTE_SOCK_CLOEXEC, 0); }
+
+# The next client on `sfd`: its fd, or -errno. accept4 and not net.cyr's sock_accept, whose
+# SYS_ACCEPT is the x86_64 number on every arch.
+fn _unix_accept(sfd) { return sys_accept4(sfd, 0, 0, BOTE_SOCK_CLOEXEC); }
+
 # Build a sockaddr_un (110 bytes) at addr_buf with `path` (cstr).
 # Returns the actual struct length to pass to bind() (sun_family + path + NUL).
 fn _unix_sockaddr(addr_buf, path) {
@@ -42,15 +52,28 @@ fn _unix_reply(cfd, resp) {
 var _unix_listen = 0;
 fn transport_unix_with_listen(c) { _unix_listen = c; return c; }
 
+# The longest line a client may send, its newline included, in bytes, and its setter (3.9.0),
+# as stdio's (src/transport_stdio.cyr). Set before transport_unix_run.
 var UNIX_BUF_SIZE = 131072;
+
+fn transport_unix_with_max_line(n) {
+    if (n > 0) { UNIX_BUF_SIZE = n; }
+    return UNIX_BUF_SIZE;
+}
+
+# What the client has sent that is not served yet, as stdio's. One connection is served at a
+# time, so one buffer serves them all.
+var _unix_line[2];
+var _unix_len = 0;
+var _unix_scanned = 0;
+
+fn _unix_at(off) { return load64(&_unix_line) + off; }
 
 # Cancellation (3.7.5), as on stdio (src/transport_stdio.cyr): a `notifications/cancelled`
 # naming the request, among the complete lines that have arrived past it, read in without
 # waiting while there is room; or a client that has closed the connection, both ways, and
 # will not read the answer. One that only shut its sending side still gets its answers.
 var _unix_cfd = 0 - 1;
-var _unix_cbuf = 0;
-var _unix_cblen = 0;    # the slot holding how many bytes the buffer holds
 var _unix_from = 0;
 var _unix_seen = 0;
 var _unix_seen_id = 0;  # (3.7.6) as stdio's
@@ -72,18 +95,14 @@ fn _unix_cancelled(ctx, a, id) {
         _unix_seen = _unix_from;
         _unix_seen_id = id;
     }
-    var blen = load64(_unix_cblen);
-    var room = UNIX_BUF_SIZE - blen;
+    var room = load64(&_unix_line + 8) - _unix_len;
     if (room > 0 && bote_conn_readable(_unix_cfd) == 1) {
-        var n_t, n_v = sock_recv(_unix_cfd, _unix_cbuf + blen, room);
-        if (is_err_result(n_t) == 0 && n_v > 0) {
-            blen = blen + n_v;
-            store64(_unix_cblen, blen);
-        }
+        var n_t, n_v = sock_recv(_unix_cfd, _unix_at(_unix_len), room);
+        if (is_err_result(n_t) == 0 && n_v > 0) { _unix_len = _unix_len + n_v; }
     }
     if (_unix_seen < _unix_from) { _unix_seen = _unix_from; }
     var done[8];
-    var hit = codec_lines_cancel_a(a, _unix_cbuf + _unix_seen, blen - _unix_seen, id, &done);
+    var hit = codec_lines_cancel_a(a, _unix_at(_unix_seen), _unix_len - _unix_seen, id, &done);
     _unix_seen = _unix_seen + load64(&done);
     return hit;
 }
@@ -98,20 +117,23 @@ fn _unix_begin(from) {
     return a;
 }
 
-# Process complete (newline-terminated) lines in the per-connection buffer.
+# Process the complete (newline-terminated) lines in the connection's buffer.
 # Returns 1 if any was processed, 0 if none, and -1 when a reply could not be
 # written: the caller then drops the connection. What a cancellation check reads in
 # while a line is served is served in the same pass.
-fn _unix_process_lines(cfd, dispatcher, buf, blen_ptr) {
+fn _unix_process_lines(cfd, dispatcher) {
     var processed = 0;
-    var scanned = 0;
     var line_start = 0;
-    while (scanned < load64(blen_ptr)) {
-        if (load8(buf + scanned) == 10) {
-            store8(buf + scanned, 0);
-            var line_len = scanned - line_start;
-            if (line_len > 0) {
-                var resp = codec_process_message_a(_unix_begin(scanned + 1), buf + line_start, dispatcher, 0);
+    var scanned = _unix_scanned;
+    while (scanned < _unix_len) {
+        var le = codec_line_end(_unix_at(scanned), _unix_len - scanned);
+        if (le < 0) {
+            scanned = _unix_len;
+        } else {
+            scanned = scanned + le;
+            store8(_unix_at(scanned - 1), 0);
+            if (scanned - 1 > line_start) {
+                var resp = codec_process_message_a(_unix_begin(scanned), _unix_at(line_start), dispatcher, 0);
                 # A report cut short (3.7.7): the stream is out of step, and no answer follows.
                 if (_unix_out_broken == 1) { return 0 - 1; }
                 if (resp != 0) {
@@ -120,15 +142,15 @@ fn _unix_process_lines(cfd, dispatcher, buf, blen_ptr) {
                 if (bote_listen_line_broken(_unix_listen) == 1) { return 0 - 1; }
                 processed = 1;
             }
-            line_start = scanned + 1;
+            line_start = scanned;
         }
-        scanned = scanned + 1;
     }
     if (line_start > 0) {
-        var leftover = load64(blen_ptr) - line_start;
-        if (leftover > 0) { memcpy(buf, buf + line_start, leftover); }
-        store64(blen_ptr, leftover);
+        var leftover = _unix_len - line_start;
+        if (leftover > 0) { memmove(_unix_at(0), _unix_at(line_start), leftover); }
+        _unix_len = leftover;
     }
+    _unix_scanned = _unix_len;
     return processed;
 }
 
@@ -221,8 +243,6 @@ fn _unix_backoff_next(cur_ms) {
     return next;
 }
 
-# One connection is served at a time, so one read buffer serves them all.
-var _unix_buf = 0;
 fn _unix_handle_client(cfd, dispatcher) {
     bote_listen_line_attach(_unix_listen, dispatcher, &_unix_reply, cfd);
     var r = _unix_serve_client(cfd, dispatcher);
@@ -240,27 +260,24 @@ fn _unix_log_idle() {
 }
 
 fn _unix_serve_client(cfd, dispatcher) {
-    if (_unix_buf == 0) { _unix_buf = alloc(UNIX_BUF_SIZE); }
-    var buf = _unix_buf;
-    var blen_store[8];
-    var blen_slot = &blen_store;
-    store64(blen_slot, 0);
+    if (bote_line_buf_ready(&_unix_line, UNIX_BUF_SIZE) == 0) {
+        bote_log_error("unix: no memory for the read buffer; client dropped");
+        return 0;
+    }
+    _unix_len = 0;
+    _unix_scanned = 0;
     _unix_cfd = cfd;
-    _unix_cbuf = buf;
-    _unix_cblen = blen_slot;
     _unix_out_broken = 0;
     var skipping = 0;
     var heard = clock_now_ms();
     while (1 == 1) {
-        var blen = load64(blen_slot);
-        var space = UNIX_BUF_SIZE - blen;
-        if (space <= 0) {
+        if (_unix_len >= load64(&_unix_line + 8) && bote_line_buf_grow(&_unix_line, _unix_len, UNIX_BUF_SIZE) == 0) {
             if (_unix_reply(cfd, codec_line_too_long()) < 0) { return 0; }
             skipping = 1;
-            store64(blen_slot, 0);
-            blen = 0;
-            space = UNIX_BUF_SIZE;
+            _unix_len = 0;
+            _unix_scanned = 0;
         }
+        var space = load64(&_unix_line + 8) - _unix_len;
         # With subscriptions possible, changes go out while the client is quiet; the idle
         # deadline still counts from what the client last sent.
         if (_unix_listen != 0) {
@@ -270,7 +287,7 @@ fn _unix_serve_client(cfd, dispatcher) {
             if (w < 0) { return 0; }
             if (w == 0) { return _unix_log_idle(); }
         }
-        var n_t, n_v = sock_recv(cfd, buf + blen, space);
+        var n_t, n_v = sock_recv(cfd, _unix_at(_unix_len), space);
         heard = clock_now_ms();
         if (is_err_result(n_t) == 1) {
             # EAGAIN is the opt-in idle deadline (BOTE_UNIX_IDLE_MS) firing;
@@ -285,22 +302,23 @@ fn _unix_serve_client(cfd, dispatcher) {
         var n = n_v;
         if (n <= 0) {
             # EOF — flush any final unterminated line.
-            if (blen > 0) {
-                store8(buf + blen, 0);
-                var resp = codec_process_message_a(_unix_begin(blen), buf, dispatcher, 0);
+            if (_unix_len > 0) {
+                store8(_unix_at(_unix_len), 0);
+                var resp = codec_process_message_a(_unix_begin(_unix_len), _unix_at(0), dispatcher, 0);
                 if (resp != 0 && _unix_out_broken == 0) { _unix_reply(cfd, resp); }
             }
             return 0;
         }
         if (skipping == 1) {
-            var le = codec_line_end(buf + blen, n);
+            var at = _unix_at(_unix_len);
+            var le = codec_line_end(at, n);
             if (le < 0) { continue; }
             skipping = 0;
             n = n - le;
-            if (n > 0) { memcpy(buf + blen, buf + blen + le, n); }
+            if (n > 0) { memmove(at, at + le, n); }
         }
-        store64(blen_slot, blen + n);
-        if (_unix_process_lines(cfd, dispatcher, buf, blen_slot) < 0) { return 0; }
+        _unix_len = _unix_len + n;
+        if (_unix_process_lines(cfd, dispatcher) < 0) { return 0; }
     }
     return 0;
 }
@@ -343,9 +361,8 @@ fn transport_unix_run(dispatcher, path) {
     # (sys_socket / sys_bind / sys_listen / sys_close) were already
     # arch-correct — the peers define SYS_SOCKET as 41 on x86_64 and 198
     # on aarch64 — so that part is style, and it is what lets CI ban a
-    # bare `syscall(SYS_` in src/ outright.
-    #
-    # The accept call was NOT style. See the sys_accept4 note below.
+    # bare `syscall(SYS_` in src/ outright. The accept call was not style
+    # (_unix_accept).
     # sockaddr_un holds 107 bytes: a longer path would bind one name and chmod
     # another, so the socket keeps the umask's mode.
     if (strlen(path) > 107) { return _unix_log_fail("path_too_long", path, 36); }
@@ -357,7 +374,7 @@ fn transport_unix_run(dispatcher, path) {
         return _unix_log_fail("path_not_a_socket", path, 17);
     }
     sys_unlink(path);
-    var sfd = sys_socket(AF_UNIX, SOCK_STREAM, 0);
+    var sfd = _unix_socket();
     if (sfd < 0) { return _unix_log_fail("socket", path, 0 - sfd); }
     var addr = alloc(110);
     var addrlen = _unix_sockaddr(addr, path);
@@ -380,43 +397,10 @@ fn transport_unix_run(dispatcher, path) {
     bote_log_str(&ll, "path", path);
     bote_log_emit(&ll);
 
-    # 3.2.1: `sys_accept4(sfd, 0, 0, 0)` replaces
-    # `syscall(SYS_ACCEPT, sfd, 0, 0)`.
-    #
-    # `SYS_ACCEPT` is defined in NEITHER syscall peer. Its only definition
-    # anywhere in lib/ is `lib/net.cyr:12` — a bare, unguarded
-    # `var SYS_ACCEPT = 43`, the **x86_64** number. On aarch64 it resolved
-    # to 43 regardless of arch and worked only because the cyrius backend
-    # emits a runtime renumber chain (`ESYSXLAT`, 43 → 202) ahead of every
-    # `svc`. That is an implementation detail, not a documented guarantee,
-    # and 43 on aarch64 is `statfs` — an unlisted number does not fail
-    # loudly, it calls the wrong syscall.
-    #
-    # `sys_accept4` issues `SYS_ACCEPT4`, which the peers define natively
-    # per arch (x86_64 288, aarch64 242). Neither number is in the
-    # renumber table because neither needs to be. `accept4(fd, NULL, NULL,
-    # 0)` is defined to be exactly `accept(fd, NULL, NULL)`.
-    #
-    # The stdlib makes this argument itself, at `sys_getpeername` in
-    # lib/syscalls_linux_common.cyr: sandhi hardcoded a raw
-    # `syscall(52, ...)` for getpeername, which on aarch64 is **fchmod**
-    # and *succeeds* — "the caller believes it obtained a peer address
-    # while its buffer is untouched garbage. Verified on real pi." Its
-    # conclusion is explicit: do NOT solve that class with an ESYSXLAT
-    # entry; take the number from the per-arch peer. This does that.
-    #
-    # Note `sock_accept()` (lib/net.cyr) would NOT have fixed it — its own
-    # non-agnos branch issues the same bare 43. It would have relocated
-    # the dependence into the stdlib, not removed it.
-    #
-    # flags stays 0 for exact behavioural parity with the accept(2) this
-    # replaces. `SOCK_CLOEXEC` is available here and is the usual reason
-    # to reach for accept4; adopting it would be a behaviour change and
-    # belongs in its own bite.
     var backoff_ms = 0;
     var consecutive = 0;
     while (1 == 1) {
-        var cfd = sys_accept4(sfd, 0, 0, 0);
+        var cfd = _unix_accept(sfd);
         if (cfd >= 0) {
             if (consecutive > 0) {
                 var rl[BOTE_LOG_LINE_BYTES];

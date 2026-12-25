@@ -263,13 +263,13 @@ fn main() {
         fsi = fsi + 1;
     }
     assert_eq(session_store_create(fst, "2025-11-25"), 0, "full store: a fifth session is refused");
-    var fs_at = alloc_used();
+    var fs_at = _bote_kept();
     fsi = 0;
     while (fsi < 20) {
         session_store_create(fst, "2025-11-25");
         fsi = fsi + 1;
     }
-    assert_eq(alloc_used() - fs_at, 0, "full store: and twenty refusals keep nothing, no id drawn for them");
+    assert_eq(_bote_kept() - fs_at, 0, "full store: and twenty refusals keep nothing, no id drawn for them");
     BOTE_SESSION_MAX = fs_max;
 
     # ---------------- 3.7.0: arming on the main thread ----------------

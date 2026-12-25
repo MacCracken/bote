@@ -318,16 +318,20 @@ fn param_header_field(p) { return load64(p); }
 fn param_header_path(p) { return load64(p + 8); }
 
 # The words of the space-separated `s`, as a vec of cstrs.
-fn _reg_words(s) {
-    var out = vec_new();
+fn _reg_words(s) { return _reg_words_a(default_alloc(), s); }
+
+# The same on the Allocator `a`. A list made once for the process is made on fl_allocator():
+# an embedder's alloc_push scope or alloc_reset would take one on the heap back (3.9.0).
+fn _reg_words_a(a, s) {
+    var out = vec_new_a(a);
     var start = 0;
     var k = 0;
     while (load8(s + k) != 0) {
         if (load8(s + k) == 32) {
-            var w = alloc(k - start + 1);
+            var w = alloc_via(a, k - start + 1);
             memcpy(w, s + start, k - start);
             store8(w + k - start, 0);
-            vec_push(out, w);
+            vec_push_a(a, out, w);
             start = k + 1;
         }
         k = k + 1;
@@ -342,7 +346,7 @@ var _reg_below_kws = 0;
 
 fn _reg_below() {
     if (_reg_below_kws == 0) {
-        _reg_below_kws = _reg_words("items prefixItems contains additionalProperties unevaluatedProperties unevaluatedItems propertyNames not if then else oneOf anyOf allOf patternProperties dependentSchemas $defs definitions ");
+        _reg_below_kws = _reg_words_a(fl_allocator(), "items prefixItems contains additionalProperties unevaluatedProperties unevaluatedItems propertyNames not if then else oneOf anyOf allOf patternProperties dependentSchemas $defs definitions ");
     }
     return _reg_below_kws;
 }

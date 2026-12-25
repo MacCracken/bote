@@ -408,7 +408,7 @@ fn _bl_keep_uris(a, s, ack, d) {
     store64(s + 320, d);
     var raw = jsonx_get_raw_a(a, jsonx_get_raw_a(a, ack, "notifications"), "resourceSubscriptions");
     if (raw == 0) { return 0; }
-    if (load64(s + 280) == 0) { store64(s + 280, alloc(BOTE_LISTEN_URI_ROOM + BOTE_LISTEN_URIS * 9)); }
+    if (load64(s + 280) == 0) { store64(s + 280, _bote_keep(BOTE_LISTEN_URI_ROOM + BOTE_LISTEN_URIS * 9)); }
     var room = load64(s + 280);
     var n = strlen(raw);
     var used = 0;

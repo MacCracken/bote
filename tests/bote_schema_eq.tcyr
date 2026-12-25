@@ -31,6 +31,7 @@ include "lib/patra.cyr"
 include "lib/libro.cyr"
 include "lib/majra.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 include "src/log.cyr"
 include "src/error.cyr"
 include "src/protocol.cyr"
@@ -227,14 +228,14 @@ fn main() {
     assert(_ok("{\"type\":\"array\",\"items\":{\"type\":\"array\",\"uniqueItems\":true}}", "[[1,2],[3,3]]") == 0, "unique: nested");
 
     # ---- many items, in time ----
-    var t0 = clock_now_ns();
+    var t0 = _cpu_ns();
     assert(_ok(uq, _arr(20000, 0)) == 1, "many: 20,000 distinct integers pass");
     assert(_ok(uq, _arr(20000, 1)) == 1, "many: 20,000 distinct strings pass");
     assert(_ok(uq, _arr(5000, 3)) == 1, "many: 5,000 distinct objects pass");
     _ase(_v0(uq, _arr(20000, 2)), "v: items 0 and 1 are equal, against uniqueItems", "many: 20,000 equal arrays, the first two named");
     var two = _cat3(_cat3("[", _obj(2000, 0), ","), _obj(2000, 999), "]");
     _ase(_v0(uq, two), "v: items 0 and 1 are equal, against uniqueItems", "many: two objects of 2,000 members in other orders");
-    var ms = (clock_now_ns() - t0) / 1000000;
+    var ms = (_cpu_ns() - t0) / 1000000;
     assert(ms < 2000, "many: all of it in under two seconds (comparing every pair is minutes)");
 
     # ---- the dispatcher ----
@@ -294,17 +295,17 @@ fn main() {
     var hi2 = str_data(str_builder_build(esb));
     var hi3 = "{\"c\":{\"i\":9,\"h\":8,\"g\":7,\"f\":6,\"e\":5,\"d\":4,\"c\":3,\"b\":2,\"a\":1}}";
     assert(vec_len(compiled_validate(hc, hi1)) == 0 && vec_len(compiled_validate(hc, hi2)) == 0 && vec_len(compiled_validate(hc, hi3)) == 0, "heap form: 1,000 integers, 1,000 escaped strings and a const object pass");
-    var hh0 = alloc_used();
+    var hh0 = _bote_kept();
     hq = 0;
     while (hq < 10) { compiled_validate(hc, hi1); compiled_validate(hc, hi2); compiled_validate(hc, hi3); hq = hq + 1; }
-    assert((alloc_used() - hh0) / 30 < 256, "heap form: compiled_validate keeps its answer only (32 KB, 64 KB and 1.5 KB a call at 3.8.7)");
+    assert((_bote_kept() - hh0) / 30 < 256, "heap form: compiled_validate keeps its answer only (32 KB, 64 KB and 1.5 KB a call at 3.8.7)");
     var hr = tool_registry_new();
     registry_register(hr, tool_def_new("t_hf", "d", tool_schema_from_json("{\"type\":\"object\",\"properties\":{\"l\":{\"uniqueItems\":true}}}")));
     assert(registry_validate_params(hr, "t_hf", hi2) == 0, "heap form: registry_validate_params passes them");
-    hh0 = alloc_used();
+    hh0 = _bote_kept();
     hq = 0;
     while (hq < 10) { registry_validate_params(hr, "t_hf", hi2); hq = hq + 1; }
-    assert((alloc_used() - hh0) / 10 < 256, "heap form: ...keeping nothing (64 KB a call at 3.8.7)");
+    assert((_bote_kept() - hh0) / 10 < 256, "heap form: ...keeping nothing (64 KB a call at 3.8.7)");
     var hbad = registry_validate_params(hr, "t_hf", "{\"l\":[1,1]}");
     assert(hbad != 0 && bote_err_violations(hbad) != 0 && streq(vec_get(bote_err_violations(hbad), 0), "l: items 0 and 1 are equal, against uniqueItems") == 1, "heap form: a violation copied out whole");
     compiled_validate(hc, hi2);
@@ -319,17 +320,17 @@ fn main() {
     _ret = "{\"content\":[],\"structuredContent\":{\"ids\":[1,1.0],\"st\":1}}";
     var hm = _msg("tools/call", "\"name\":\"t_eq\",\"arguments\":{\"mode\":2,\"v\":{\"x\":[2]},\"tags\":[\"a\",\"a\"],\"opt\":3}");
     codec_process_message_a(bote_req_begin(), hm, d, 0);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     var hi = 0;
     while (hi < 50) { codec_process_message_a(bote_req_begin(), hm, d, 0); hi = hi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: fifty refused calls keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: fifty refused calls keep nothing");
     var bm = _msg("tools/call", _cat3("\"name\":\"t_eq\",\"arguments\":{\"tags\":", _arr(4000, 1), ",\"mode\":9}"));
     assert(_has(codec_process_message(bm, d, 0), "mode: value not in enum") == 1, "heap: 4,000 tags beside a mode not in the enum, refused");
     codec_process_message_a(bote_req_begin(), bm, d, 0);
-    h0 = alloc_used();
+    h0 = _bote_kept();
     hi = 0;
     while (hi < 10) { codec_process_message_a(bote_req_begin(), bm, d, 0); hi = hi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: 4,000 tags judged unique beside a refusal keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: 4,000 tags judged unique beside a refusal keep nothing");
     # The table and what the hashes read are given back: judged again, the arena holds no more.
     var na = bote_req_arena_new();
     var uqp = parse_property(uq);

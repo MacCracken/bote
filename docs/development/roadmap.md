@@ -33,7 +33,7 @@ from the authorization server's `jwks_uri`.
 
 ## Next patch
 
-**3.8.16 — JSON Schema coverage, its eleventh bite: draft-07's and 2019-09's array `items`, `additionalItems` and
+**3.9.1 — JSON Schema coverage, its eleventh bite: draft-07's and 2019-09's array `items`, `additionalItems` and
 `dependencies`** (and `dependencies` in 2020-12, which the client's engine judges too, and counts as evaluating what
 its schemas evaluate). bote counts an array `items` and `additionalItems` as evaluated for `unevaluatedItems`
 (3.8.15) and judges neither; registration refuses `unevaluated*` beside `dependencies`. Then the `format*` limit
@@ -45,10 +45,10 @@ bote reads JavaScript's syntax without the `u` flag (Annex B), as the client che
 
 Not planned, because the current spec removes or deprecates them: the held-open `GET`,
 `resources/subscribe`, `logging/setLevel`, and new work on `Last-Event-ID` resumption. Nor workers
-for stdio, unix and WebSocket: their buffers (`_ws_frame_buf`, `_ws_token_buf`, `_ws_q`, `_unix_buf`,
-stdio's) are each one connection's, and a worker per connection would need a home for each.
+for stdio, unix and WebSocket: their buffers (`_ws_frame_buf`, `_ws_token_buf`, `_ws_q`, `_unix_line`,
+`_stdio_line`) are each one connection's, and a worker per connection would need a home for each.
 
-## 3.8.x — The tool surface
+## 3.9.x — The tool surface
 
 - **JSON Schema coverage.** The 2026-07-28 revision allows any 2020-12 keyword. Since 3.8.5 bote judges a value
   in one walk, each object's members looked up once, nothing copied out, and a path written only for a violation;
@@ -95,7 +95,7 @@ stdio's) are each one connection's, and a worker per connection would need a hom
   nothing that keeps a result (a resumption buffer) is in the way. The ABI change that would bound every
   handler is a 4.0 matter.
 
-## 3.9.x — Bote's own rules
+## 3.10.x — Bote's own rules
 
 - **`version` selects a schema but not a handler.** Handlers are keyed by name, so `tools/call` with an
   older `version` is validated and served as the latest. Either dispatch per version or refuse a
@@ -114,9 +114,15 @@ stdio's) are each one connection's, and a worker per connection would need a hom
   one look and served in another: a scoped prompt registered between the two gets completions for a token
   without the scope, the race 3.7.2 closed for `tools/call`, `prompts/get` and `resources/read`. Handing the
   handler what bote judged closes both.
+- **The fs tools check a path by name.** `_fs_walk_ok` looks at each directory of a path and the tool then opens the
+  whole path, so a local writer inside the root can swap a link in between. On Linux, open each level with the
+  stdlib's `sys_openat` and `O_NOFOLLOW` from the one before; agnos has no `openat`.
 
 ## Open decisions (no version)
 
+- **An MCP client.** It is a non-goal below, and agnosai and agnostic both count on bote for one
+  ([the request](issues/2026-11-07-agnosai-no-mcp-client-to-call-a-hosts-tools.md)). Take it, or say no so they can
+  place it elsewhere.
 - **The default revision.** It stays 2025-11-25: a client that wants 2026-07-28 already gets it, so the
   default decides nothing on the wire. Since 3.8.2 bote passes every scenario the suite scores for
   2026-07-28, which was the condition this waited on; what is left to weigh is the clients that send no
@@ -150,12 +156,10 @@ stdio's) are each one connection's, and a worker per connection would need a hom
   chain is empty, but an embedder with an audit sink gets a destructive tool any client can call. Hand
   the archive to a sink, gate the tool on claims, or stop registering it by default.
 - **WebSocket subprotocol and compression.** WebSocket is not an MCP transport, so nothing requires
-  these. Both would also need a seam in `lib/ws_server.cyr`.
+  these. Both would also need a seam in `lib/ws_server.cyr`, which at cyrius 6.7.24 writes a fixed answer.
 
 ## Housekeeping — rides any patch
 
-- **zugot recipe** (`zugot/marketplace/bote.cyml`) reads `version = "2.7.6"`. CLAUDE.md's dev loop lists it
-  as a version-check item: either re-sync it per release or drop it from the checklist.
 - **README benchmark table** is one `history.log` row. Refresh it on a toolchain bump, with the interleaved
   A/B in the CHANGELOG as the measurement.
 
@@ -207,46 +211,25 @@ None planned. Any one of these would:
 
 ## Upstream
 
-No open blockers. Filed, each in its project's `docs/development/issues/`:
-
-- **sandhi keeps every TLS connection on the global heap** (sandhi, `2026-11-02-bote-tls-connect-keeps-each-connection-on-the-heap.md`):
-  about 175 KB per `https://` request, whatever allocator the caller gave. bote makes its outbound requests in a child, which
-  keeps it off bote's heap. It reaches bote when a cyrius release folds the sandhi that fixes it.
-- **`ws_server_handshake` keeps the client's headers on the heap** (cyrius, `2026-11-02-bote-ws-server-handshake-keeps-client-headers-on-heap.md`):
-  about 1.6 KB per completed WebSocket upgrade. bote bounds the headers it copies, so a refused upgrade keeps nothing; an arena
-  variant would make a connection keep nothing either.
-
-To file, none blocking:
+No open blockers. What bote filed upstream has been answered, and is indexed in
+[resolved-lang-issues.md](../resolved-lang-issues.md). What is left there, none of it blocking, was checked against
+cyrius 6.7.24 on 2026-12-24:
 
 - **sandhi — accepted sockets are not close-on-exec.** A WebSocket connection, and since 3.7.3 its listens, lives as long
-  as its client, and a program an embedder's runner executes inherits it. bote's own Unix transport accepts with
-  `sys_accept4(sfd, 0, 0, 0)` and could pass `SOCK_CLOEXEC`; the HTTP family's sockets are sandhi's to mark.
-
-- **sandhi — DNS has no deadline.** `_SANDHI_RESOLVE_TIMEOUT_MS` is reserved and unused, and the request
-  deadline starts after the resolve, so a lost DNS reply hangs the request. bote's outbound requests are made
-  in a child the parent ends at `BOTE_WEB_TIMEOUT_MS`, so it no longer holds bote; any other sandhi client is
-  exposed. The stdlib's `net_resolve_ipv4` has a deadline, two tries of 2 s.
-- **sandhi — `Transfer-Encoding : chunked`** (a space before the colon) is not recognised, where RFC 9112
-  §5.1 says 400. `sandhi_server_content_length` reads a malformed value as 0, the same as absent; bote
-  works around that one with `bote_http_clen_bad`. `sandhi_url_parse` has no userinfo handling.
-- **sandhi — obsolete line folding.** A header continued on the next line is read as ending at the first, where
-  RFC 9112 §5.2 says refuse it or join it. A proxy that joins it would see another value from the one bote compared.
-- **`lib/ws_server.cyr`** ignores FIN and RSV, accepts unmasked client frames (RFC 6455 §5.1 says close), does
-  not reassemble fragments, and `ws_server_recv` allocates a frame's claimed length before its payload
-  arrives. bote reads frames through `ws_server_recv_frame` into one buffer.
-- **`lib/bayan.cyr` `bayan_base64_decode`** has no arena form, so a decode of a client's bytes stays on the
-  heap for good. `src/http_era.cyr` carries a small decoder of its own for that reason.
-- **`lib/str.cyr` `str_to_int`** skips non-digit bytes and wraps, though it documents "0 on invalid".
+  as its client, and a program an embedder's runner executes inherits it. bote's own Unix transport marks its sockets
+  since 3.9.0; the HTTP family's are sandhi's to mark.
+- **sandhi — `sandhi_server_content_length`** reads a malformed value as 0, the same as absent. sandhi's server refuses
+  one in a request's head since 1.14.1, and bote keeps `bote_http_clen_bad` for a head it is handed another way.
+- **`lib/ws_server.cyr`** ignores RSV, and FIN on a data frame, accepts unmasked client frames (RFC 6455 §5.1
+  says close), does not reassemble fragments, and `ws_server_recv` allocates a frame's claimed length before its
+  payload arrives. bote reads frames through `ws_server_recv_frame` into one buffer. cyrius plans it for 6.8.3.
+- **`lib/str.cyr` `str_to_int`** skips non-digit bytes and wraps (`"1a2"` is 12), though it documents "0 on invalid".
 - **`lib/hashmap.cyr` `map_get(m, 0)`** crashes when slot 0 is occupied and returns 0 when it is not, which the
   seeded hash turns into a crash on some runs. It should answer the same on every run.
-- **`lib/sakshi.cyr`** drops the trailing newline when a line fills its 256-byte buffer, gluing two records.
-  bote caps its text below that.
-- **`memcpy` is a byte loop**, about 20 instructions a byte. A word loop halves a `tools/list`.
 - **A toolchain requirement a bundle can carry.** bote states its minimum on a comment line, because
   `cyrius distlib` writes no such header and an old compiler meeting a new construct gives a parser
   error. Either a `# Requires cyrius:` header or a version symbol for `#if` would let a bundle refuse an
   old toolchain by name.
 
 Toolchain and stdlib issues are filed in the cyrius repo, and sandhi's in the sandhi repo, whose source cyrius
-folds into `lib/sandhi.cyr`. bote's own go under `docs/development/issues/`; its resolved toolchain filings are
-indexed in [resolved-lang-issues.md](../resolved-lang-issues.md).
+folds into `lib/sandhi.cyr`. bote's own go under `docs/development/issues/`.

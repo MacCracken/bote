@@ -168,13 +168,13 @@ fn _sp_msg(method, params) {
 # Heap bytes `msg` leaves per message, through the arena, with `claims`.
 fn _sp_heap(msg, d, claims, n) {
     codec_process_message_a(bote_req_begin(), msg, d, claims);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < n) {
         codec_process_message_a(bote_req_begin(), msg, d, claims);
         i = i + 1;
     }
-    return (alloc_used() - before) / n;
+    return (_bote_kept() - before) / n;
 }
 
 fn _sc_call(d, tool, extra, claims) {
@@ -239,13 +239,13 @@ fn _lc_has(hay, needle) {
 # arena, after one warm-up so that lazy one-time state does not count.
 fn _ra_heap_per_msg(msg, d, n) {
     codec_process_message_a(bote_req_begin(), msg, d, 0);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < n) {
         codec_process_message_a(bote_req_begin(), msg, d, 0);
         i = i + 1;
     }
-    return (alloc_used() - before) / n;
+    return (_bote_kept() - before) / n;
 }
 
 # A request for `method`, whose params are `prefix`, `fill` n times, `suffix`.
@@ -310,13 +310,13 @@ fn _ra_quoted(s) {
 # _ra_heap_per_msg through the bridge's own tools/call wrapping.
 fn _ra_bridge_heap_per_msg(msg, d, n) {
     bridge_process_message_a(bote_req_begin(), msg, d, 0);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < n) {
         bridge_process_message_a(bote_req_begin(), msg, d, 0);
         i = i + 1;
     }
-    return (alloc_used() - before) / n;
+    return (_bote_kept() - before) / n;
 }
 
 # A handler and a sink may keep what they are handed (2.0 ABI).
@@ -2129,9 +2129,9 @@ fn main() {
     assert_eq(bote_origin_self("localhost:8390", "localhost:8390", 0), 0, "origin self: no scheme");
     assert_eq(bote_origin_self("http://", "localhost:8390", 0), 0, "origin self: a scheme alone");
     assert_eq(bote_origin_ok(0, cors_b), 1, "origin: none, a list -> passes");
-    var oh_before = alloc_used();
+    var oh_before = _bote_kept();
     bote_origin_ok("http://evil.example", cors_b);
-    assert_eq(alloc_used() - oh_before, 0, "origin: a refusal allocates nothing");
+    assert_eq(_bote_kept() - oh_before, 0, "origin: a refusal allocates nothing");
 
     # ---------------- review punch: schema bounds at exact min/max ----------------
     var ps_b1 = vec_new();
@@ -2579,7 +2579,7 @@ fn main() {
         vec_push(ra_ramp, _ra_fill("resources/read", "{\"uri\":\"", 62000 + ra_ri * 200, "\"}"));
         ra_ri = ra_ri + 1;
     }
-    var ra_ramp_at = alloc_used();
+    var ra_ramp_at = _bote_kept();
     ra_ri = 0;
     while (ra_ri < 150) {
         codec_process_message_a(bote_req_begin(), vec_get(ra_ramp, ra_ri), ra_d, 0);
@@ -2587,14 +2587,14 @@ fn main() {
     }
     # bote's arena keeps 2.9 MB here, a chunk for each size the largest needs; the stdlib's
     # kept a chunk a message, about 2 MB each.
-    assert(alloc_used() - ra_ramp_at < 8388608, "arena: 150 messages, each needing a little more, keep under 8 MB");
-    ra_ramp_at = alloc_used();
+    assert(_bote_kept() - ra_ramp_at < 8388608, "arena: 150 messages, each needing a little more, keep under 8 MB");
+    ra_ramp_at = _bote_kept();
     ra_ri = 0;
     while (ra_ri < 150) {
         codec_process_message_a(bote_req_begin(), vec_get(ra_ramp, ra_ri), ra_d, 0);
         ra_ri = ra_ri + 1;
     }
-    assert_eq(alloc_used() - ra_ramp_at, 0, "arena: ...and the same 150 again keep nothing");
+    assert_eq(_bote_kept() - ra_ramp_at, 0, "arena: ...and the same 150 again keep nothing");
 
     # The arena itself (3.7.0).
     var ba = bote_req_arena_new();
@@ -2637,7 +2637,7 @@ fn main() {
     reset_via(bb);
     alloc_via(bb, 60000);
     alloc_via(bb, 70000);
-    var bb_at = alloc_used();
+    var bb_at = _bote_kept();
     var bb_i = 0;
     while (bb_i < 200) {
         reset_via(bb);
@@ -2645,7 +2645,7 @@ fn main() {
         alloc_via(bb, 70000 + bb_i * 512);
         bb_i = bb_i + 1;
     }
-    assert(alloc_used() - bb_at <= 262160, "arena: 200 rounds each a little larger keep one chunk, not one a round");
+    assert(_bote_kept() - bb_at <= 262160, "arena: 200 rounds each a little larger keep one chunk, not one a round");
 
     # The error serializer: what a client wrote is in the id and in the message.
     var ra_x = _ra_rep("x", 60000);
@@ -2903,13 +2903,13 @@ fn main() {
     assert_eq(bote_req_claims_kept("other"), "other", "kept: claims that are no token pass through");
     assert_eq(bote_req_claims_kept(sc_tok), sc_tok, "kept: nothing noted, nothing copied");
     bote_req_note_token(sc_tok);
-    var sc_used = alloc_used();
+    var sc_used = _bote_kept();
     var sc_k1 = bote_req_claims_kept(sc_tok);
     assert(sc_k1 != sc_tok, "kept: a copy");
     assert(streq(sc_k1, "tok-abc") == 1, "kept: the same bytes");
-    var sc_grew = alloc_used() - sc_used;
+    var sc_grew = _bote_kept() - sc_used;
     assert_eq(bote_req_claims_kept(sc_tok), sc_k1, "kept: one copy a message");
-    assert_eq(alloc_used() - sc_used, sc_grew, "kept: ...and no second allocation");
+    assert_eq(_bote_kept() - sc_used, sc_grew, "kept: ...and no second allocation");
     bote_req_begin();
     assert(streq(sc_k1, "tok-abc") == 1, "kept: outlives the message");
     assert_eq(bote_req_claims_kept(sc_tok), sc_tok, "kept: forgotten when the next message starts");

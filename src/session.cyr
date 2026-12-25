@@ -384,8 +384,7 @@ var BOTE_INFLIGHT_ENTRY = 296;
 fn _ses_inflight_u(st) {
     var t = load64(st + 32);
     if (t == 0) {
-        t = alloc(BOTE_INFLIGHT_SLOTS * BOTE_INFLIGHT_ENTRY);
-        memset(t, 0, BOTE_INFLIGHT_SLOTS * BOTE_INFLIGHT_ENTRY);
+        t = _bote_keep(BOTE_INFLIGHT_SLOTS * BOTE_INFLIGHT_ENTRY);
         store64(st + 32, t);
     }
     return t;

@@ -278,10 +278,10 @@ fn main() {
     # ---- the heap ----
     var hp = parse_property("{\"properties\":{\"toString\":{\"anyOf\":[{\"type\":\"string\"},{\"const\":1}]}},\"dependentRequired\":{\"constructor\":[\"x\"]}}");
     _sch_check_value_a(bote_req_begin(), hp, "v", "{}");
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     var hi = 0;
     while (hi < 50) { _sch_check_value_a(bote_req_begin(), hp, "v", "{}"); hi = hi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: fifty results refused by the prototype's names keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: fifty results refused by the prototype's names keep nothing");
 
     return assert_summary();
 }

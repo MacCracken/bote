@@ -320,13 +320,13 @@ fn _t(kind, raw, status, code, name) {
 # Bytes `raw` leaves on the heap per message.
 fn _heap_per(kind, raw) {
     _run(kind, raw);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < 20) {
         _run(kind, raw);
         i = i + 1;
     }
-    return (alloc_used() - before) / 20;
+    return (_bote_kept() - before) / 20;
 }
 
 fn _ok_tool() { return _mb("tools/call", ",\"name\":\"t_echo\""); }
@@ -1191,10 +1191,10 @@ fn main() {
         _run_n(nk, nreq, nlen);
         assert(_status == 400 && _replies == 1, _nm(nk, "60 KB behind a NUL in a header is refused"));
         _run_n(nk, nreq, nlen);
-        var nb = alloc_used();
+        var nb = _bote_kept();
         var ni = 0;
         while (ni < 20) { _run_n(nk, nreq, nlen); ni = ni + 1; }
-        assert_eq((alloc_used() - nb) / 20, 0, _nm(nk, "...and keeps nothing"));
+        assert_eq((_bote_kept() - nb) / 20, 0, _nm(nk, "...and keeps nothing"));
         nk = nk + 1;
     }
 

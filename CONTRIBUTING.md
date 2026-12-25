@@ -13,7 +13,7 @@ development workflow, code standards, and project conventions.
 ## Prerequisites
 
 - **Cyrius toolchain** — the version is pinned in `cyrius.cyml` (`cyrius = "…"`); the `cyrius` wrapper re-execs that pinned toolchain, so install per the [cyrius README](https://github.com/MacCracken/cyrius) and let the pin pick. `cyrius lib sync --full && cyrius deps` provisions `lib/`.
-- Optionally sibling-checkout the two git-pinned AGNOS deps (`libro`, `majra`) under `../` so `cyrius deps` resolves via `path =` instead of fetching tags. ⚠ A sibling vendors its **working tree**, so keep it on the tag before you release (see `DEPS-PATTERN.md`). Everything else — sigil, sakshi, patra, sandhi — arrives through the toolchain's stdlib fold; do not add `[deps.<name>]` blocks for them.
+- `libro` and `majra` are resolved from the git tags pinned in `cyrius.cyml`. To build against a checkout of your own, give its block a `path` and build with `CYRIUS_LOCAL=<dep>`; do not commit the `path` line (see `DEPS-PATTERN.md`). Everything else — sigil, sakshi, patra, sandhi — arrives through the toolchain's stdlib fold; do not add `[deps.<name>]` blocks for them.
 
 ## Common Commands
 
@@ -24,7 +24,7 @@ development workflow, code standards, and project conventions.
 | `cyrius build src/main.cyr build/bote`               | Build the production binary.                                        |
 | `cyrius test tests/bote.tcyr`                        | Run one test compile unit. Repeat per `tests/bote_<module>.tcyr`.   |
 | `cyrius build tests/bote.bcyr build/bote_bench && ./build/bote_bench` | Build and run the benchmark harness.               |
-| `cyrius distlib`                                     | Regenerate `dist/bote.cyr` for downstream consumers.                |
+| `cyrius distlib && cyrius distlib core`              | Regenerate `dist/bote.cyr` and `dist/bote-core.cyr` for downstream consumers. |
 | `CYRIUS_STATS=1 cyrius build src/main.cyr build/bote` | Print the capacity meter (fn_table / identifiers / etc.).         |
 | `CYRIUS_DCE=1 ...`                                   | Whole-program dead-code elimination on the emitted binary.          |
 | `CYRIUS_NO_WARN_SHADOW_LIB=1 ...`                    | Silence the cwd-shadows-version-snapshot informational note (set by default in CI). |
@@ -34,8 +34,8 @@ Before opening a PR, run:
 ```sh
 cyrius deps --verify       # dep hash match
 for t in tests/*.tcyr; do cyrius test "$t"; done   # full test matrix
-cyrius distlib             # regen dist bundle if you touched src/
-git diff --exit-code dist/bote.cyr   # bundle must match the source
+cyrius distlib && cyrius distlib core   # regen both bundles if you touched src/
+git diff --exit-code dist/   # the bundles and their sidecars must match the source
 ```
 
 CI runs the same gates plus a capacity gate (fail if `fn_table` or `identifiers` cross 95%) and a manifest-completeness gate (`[lib]` modules ⊇ `main.cyr` `src/` includes). See `.github/workflows/ci.yml`.
@@ -44,16 +44,16 @@ CI runs the same gates plus a capacity gate (fail if `fn_table` or `identifiers`
 
 1. Create `src/module.cyr` with your implementation.
 2. Add `include "src/module.cyr"` to `src/main.cyr` at the right position (Cyrius is single-pass: includes must appear before any forward references).
-3. Add `"src/module.cyr"` to the `[lib] modules` list in `cyrius.cyml` — otherwise the manifest-completeness CI gate fails. If the module is opt-in (consumers wire it themselves; not in the default binary), leave it out of `[lib]` and document the opt-in path in the file header (mirrors `src/libro_tools.cyr`).
+3. Add `"src/module.cyr"` to the `[lib] modules` list in `cyrius.cyml` — otherwise the manifest-completeness CI gate fails. Only what belongs to the binary alone stays out: `src/main_common.cyr`, which the gate excludes by name.
 4. Add a per-module test file `tests/bote_<module>.tcyr`. Splitting per-module keeps each compile unit under the cyrius fn_table cap.
-5. Run `cyrius distlib` and commit the updated `dist/bote.cyr`.
+5. Run `cyrius distlib` and `cyrius distlib core` and commit the updated `dist/`.
 
 ## Code Style
 
 - **No `panic!` or `unwrap()` in library code.** Cyrius doesn't have those, but the analogue is an unguarded `sys_exit(...)` or an implicit out-of-bounds read — guard at the boundary and return 0 / -1 / an error tag.
 - **No raw `syscall(`** anywhere in `src/`, `tests/` or `fuzz/` — call the stdlib wrapper (`sys_exit`, `sys_open`, `random_bytes`, …). CI fails on the form itself.
 - **Constant-time comparisons** for any token / signature / secret material. The codebase has the pattern; mirror it.
-- **No logging of bote's own.** Audit records go to the `AuditSink` (libro adapter) and events to the `EventSink` (majra adapter), both wired by the consumer; bote references no sakshi symbol and should not start to. Diagnostics that must reach a human go through `eprint` on a fail-closed path, as `session.cyr` does.
+- **Log through `bote_log_*` (`src/log.cyr`) alone**, which hands every line to sakshi; no `print` or `eprint` in library code, and never a token, a request body or a tool argument in a line. Audit records go to the `AuditSink` (libro adapter) and events to the `EventSink` (majra adapter), both wired by the consumer.
 - **`#[non_exhaustive]`-equivalent**: cyrius enums always allow tail-extension; rely on default-case handling in any `if (tag == BOTE_ERR_X)` chain. (Enum constants are global — prefix them `BOTE_`; see the `BOTE_ERR_*` namespacing note in CLAUDE.md.)
 - **Keep functions focused and testable** — `tests/bote_<module>.tcyr` is the contract.
 - **Stage nested calls into a `var` before asserting on them.** A 5.10.x-era parser limitation (`expected ')', got string` on a 2-arg call nested inside `assert(streq(...))` with JSON literals) is the origin; the staged form is also what the test files read like, so keep to it.
@@ -64,7 +64,7 @@ CI runs the same gates plus a capacity gate (fail if `fn_table` or `identifiers`
 - The default test runner is the harness in `lib/assert.cyr` (`assert`, `assert_eq`, `assert_summary`).
 - Transport tests must be deterministic — retry-connect, not sleep.
 - New features require tests before merge.
-- Run the full 8-file matrix locally before pushing; CI runs the same matrix plus benchmarks and the dist-freshness gate.
+- Run every file in `tests/` locally before pushing; CI runs the same matrix plus benchmarks and the dist-freshness gate.
 
 ## Documentation
 

@@ -34,6 +34,7 @@ include "lib/patra.cyr"
 include "lib/libro.cyr"
 include "lib/majra.cyr"
 include "lib/assert.cyr"
+include "tests/cpu_clock.cyr"
 include "src/log.cyr"
 include "src/error.cyr"
 include "src/protocol.cyr"
@@ -99,9 +100,9 @@ fn _ns(rx, s) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         bote_rx_test_a(bote_req_begin(), rx, s, 0, strlen(s), 0);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -113,10 +114,10 @@ fn _ns_many(rx, s, k) {
     var i = 0;
     var a = bote_req_begin();
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         var j = 0;
         while (j < k) { bote_rx_test_a(a, rx, s, 0, strlen(s), 0); j = j + 1; }
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -127,9 +128,9 @@ fn _cns(p) {
     var best = 0;
     var i = 0;
     while (i < 3) {
-        var t = clock_now_ns();
+        var t = _cpu_ns();
         bote_rx_compile(p);
-        var dt = clock_now_ns() - t;
+        var dt = _cpu_ns() - t;
         if (i == 0 || dt < best) { best = dt; }
         i = i + 1;
     }
@@ -277,10 +278,10 @@ fn main() {
     var fb = bote_req_arena_bytes(fa);
     var hrx = bote_rx_compile("^[a-z]+(?:-[a-z]+)*$");
     var hs = _rep("abc-", 2000);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     var hi = 0;
     while (hi < 1000) { bote_rx_test_a(fa, hrx, hs, 0, strlen(hs), 0); hi = hi + 1; }
-    assert_eq(alloc_used() - h0, 0, "heap: 1,000 matches keep nothing");
+    assert_eq(_bote_kept() - h0, 0, "heap: 1,000 matches keep nothing");
     assert_eq(bote_req_arena_bytes(fa), fb, "arena: ...and give the arena back, its first chunk");
     var big = bote_rx_compile(_rep("a?", 2000));
     assert_eq(bote_rx_why(big), 0, "arena: (a 4,001-step program)");
@@ -292,22 +293,22 @@ fn main() {
     assert(used - bb < 200000, "arena: ...about 190 KB for 4,001 steps");
 
     # ---- (3.8.13, from the 3.8.12 review) a compile keeps its program and nothing more ----
-    var ch0 = alloc_used();
+    var ch0 = _bote_kept();
     var crx = bote_rx_compile("^p0.{0,2000}$");
-    var ckept = alloc_used() - ch0;
+    var ckept = _bote_kept() - ch0;
     assert(bote_rx_count(crx) > 4000 && ckept < bote_rx_count(crx) * 24 + 4096, "compile: ^p0.{0,2000}$ keeps its 4,005 steps, 96 KB, and no more (382 KB through 3.8.12)");
-    ch0 = alloc_used();
+    ch0 = _bote_kept();
     var cwi = 0;
     while (cwi < 20) { bote_rx_why_of("^p0.{0,2000}$", 0); bote_rx_why_of("[z-a]", 0); bote_rx_why_of("^[a-z]{3}[\\d_]+\\w$", 0); cwi = cwi + 1; }
-    assert_eq(alloc_used() - ch0, 0, "compile: twenty compiles that keep nothing keep nothing");
+    assert_eq(_bote_kept() - ch0, 0, "compile: twenty compiles that keep nothing keep nothing");
     assert(bote_rx_why_of("[z-a]", 0) != 0 && bote_rx_why_of("^a{2}$", 0) == 0, "compile: ...and say why");
 
     # ---- (3.8.12, from the 3.8.11 review) handed the heap ----
     bote_rx_test_a(default_alloc(), big, "aaaa", 0, 4, 0);
-    var hh = alloc_used();
+    var hh = _bote_kept();
     hi = 0;
     while (hi < 100) { bote_rx_test_a(default_alloc(), big, "aaaa", 0, 4, 0); hi = hi + 1; }
-    assert_eq(alloc_used() - hh, 0, "heap: handed the heap, 100 matches of 4,001 steps keep nothing (the request arena's, given back)");
+    assert_eq(_bote_kept() - hh, 0, "heap: handed the heap, 100 matches of 4,001 steps keep nothing (the request arena's, given back)");
     assert_eq(bote_rx_test_a(default_alloc(), big, "aaaa", 0, 4, 0), 1, "heap: ...and still match");
 
     # ---- (3.8.13, from the 3.8.12 review) making ready: nothing cleared for a long program ----
@@ -496,10 +497,10 @@ fn main() {
     _ase(_why("(a)\\2"), "a backreference to no group, which the u flag refuses", "refused: why, a numbered one");
     _ase(_why("a{20000,10001}"), "a quantifier whose bounds are out of order", "refused: why, bounds past bote's compared as written");
     _ase(_why("(a)\\1"), "a backreference", "decline: a backreference to a group, declined, not refused");
-    var hr = alloc_used();
+    var hr = _bote_kept();
     var hk = 0;
     while (hk < 20) { bote_rx_refused_of("(?=a)b|(?<x>c)\\k<x>"); bote_rx_refused_of("^[a-z]{1,20}$"); hk = hk + 1; }
-    assert_eq(alloc_used() - hr, 0, "refused: bote_rx_refused_of keeps nothing on the heap, a pattern taken or declined");
+    assert_eq(_bote_kept() - hr, 0, "refused: bote_rx_refused_of keeps nothing on the heap, a pattern taken or declined");
     return assert_summary();
 }
 

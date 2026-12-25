@@ -241,10 +241,10 @@ fn main() {
         var fail[8];
         store64(&fail, 0);
         var info[24];
-        var h0 = alloc_used();
+        var h0 = _bote_kept();
         r = _dsp_coerce_result(a, t, "t_x", r, &fail, 0, &info);
         var out = _dsp_tool_result_out_a(a, t, "t_x", r, &fail, modern, 0, &info);
-        heap = heap + alloc_used() - h0;
+        heap = heap + _bote_kept() - h0;
         var n = strlen(out);
         if (jsonx_valid(out, n) == 0) { println(r); println(out); return 30; }
         var sp = _jx_find_value_pos(out, n, "structuredContent");

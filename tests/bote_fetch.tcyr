@@ -44,10 +44,10 @@ fn _c_fields(ctx, rec) {
 
 # A child that allocates a megabyte and says how much it took.
 fn _c_greedy(ctx, rec) {
-    var before = alloc_used();
+    var before = _bote_kept();
     var p = alloc(1048576);
     memset(p, 1, 1048576);
-    return bote_fetch_put_int(rec, alloc_used() - before);
+    return bote_fetch_put_int(rec, _bote_kept() - before);
 }
 
 # A child that writes `ctx` bytes.
@@ -193,7 +193,7 @@ fn main() {
     store8(rh_big + 200000, 0);
     var rh0 = _bf_rec_new();
     bote_fetch_put_str(rh0, rh_big);
-    var rh_before = alloc_used();
+    var rh_before = _bote_kept();
     var rh_i = 0;
     while (rh_i < 5) {
         bote_req_begin();
@@ -202,7 +202,7 @@ fn main() {
         bote_fetch_put_int(rh, 7);
         rh_i = rh_i + 1;
     }
-    assert_eq(alloc_used() - rh_before, 0, "record heap: five records of 200 KB keep nothing");
+    assert_eq(_bote_kept() - rh_before, 0, "record heap: five records of 200 KB keep nothing");
     # The end is the record's length, not the bytes behind it.
     var two = _bf_rec_new();
     bote_fetch_put_int(two, 42);
@@ -252,14 +252,14 @@ fn main() {
     assert(bote_fetch_int(&cur) >= 1048576, "child: allocates a megabyte");
     bote_req_begin();
     bote_fetch_in_child(&_c_greedy, 0, 4096, 5000, &cur);
-    var hb = alloc_used();
+    var hb = _bote_kept();
     var hi = 0;
     while (hi < 10) {
         bote_req_begin();
         bote_fetch_in_child(&_c_greedy, 0, 4096, 5000, &cur);
         hi = hi + 1;
     }
-    assert_eq(alloc_used() - hb, 0, "child heap: ten children of a megabyte each leave nothing here");
+    assert_eq(_bote_kept() - hb, 0, "child heap: ten children of a megabyte each leave nothing here");
     assert_eq(_children(), 0, "child: all ten reaped");
 
     # The cap: a reply over it is refused, and the child is ended and reaped.
@@ -336,7 +336,7 @@ fn main() {
         assert(body != 0 && streq(body, "{\"keys\":[42]}") == 1, "get: the body");
         bote_req_begin();
         bote_fetch_in_child(&_c_get, url, 65536, 5000, &cur);
-        var gb = alloc_used();
+        var gb = _bote_kept();
         var gn = 0;
         var gs = 0;
         while (gn < 10) {
@@ -348,7 +348,7 @@ fn main() {
             gn = gn + 1;
         }
         assert_eq(gs, 10, "get: ten more, each a 200");
-        assert_eq(alloc_used() - gb, 0, "get heap: ten GETs leave nothing on this heap (sandhi kept 544 B each in this process)");
+        assert_eq(_bote_kept() - gb, 0, "get heap: ten GETs leave nothing on this heap (sandhi kept 544 B each in this process)");
         var sst[8];
         sys_kill(spid, SIGKILL);
         sys_waitpid(spid, &sst, 0);

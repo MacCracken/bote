@@ -602,19 +602,19 @@ fn main() {
     codec_lines_cancel_a(fresh, bigs, strlen(bigs), "\"zz\"", &done);
     assert_eq(bote_req_arena_bytes(fresh), BOTE_REQ_CHUNK, "lines: 64 long lines read on an arena of one chunk, each gone once read");
     codec_lines_cancel_a(bote_req_begin(), bigs, strlen(bigs), "\"zz\"", &done);
-    var hb = alloc_used();
+    var hb = _bote_kept();
     bi = 0;
     while (bi < 100) {
         var ba = bote_req_begin();
         codec_lines_cancel_a(ba, bigs, strlen(bigs), "\"zz\"", &done);
         bi = bi + 1;
     }
-    assert_eq(alloc_used() - hb, 0, "lines: reading 64 long cancellations a hundred times keeps no heap");
+    assert_eq(_bote_kept() - hb, 0, "lines: reading 64 long cancellations a hundred times keeps no heap");
     # A cancelled call keeps no more than an answered one.
     _hw_reset(1);
     _ck_reset(1);
     _run_ck(d, _call("1", "t_wait"));
-    var h1 = alloc_used();
+    var h1 = _bote_kept();
     bi = 0;
     while (bi < 10) {
         _hw_reset(2000);
@@ -622,8 +622,8 @@ fn main() {
         _run_ck(d, _call(longid, "t_wait"));
         bi = bi + 1;
     }
-    var hcan = alloc_used() - h1;
-    var h2 = alloc_used();
+    var hcan = _bote_kept() - h1;
+    var h2 = _bote_kept();
     bi = 0;
     while (bi < 10) {
         _hw_reset(1);
@@ -631,7 +631,7 @@ fn main() {
         _run_ck(d, _call(longid, "t_wait"));
         bi = bi + 1;
     }
-    var hans = alloc_used() - h2;
+    var hans = _bote_kept() - h2;
     assert(hcan <= hans, "codec: a cancelled call keeps no more heap than an answered one");
 
     #ifndef CYRIUS_TARGET_AGNOS

@@ -148,6 +148,13 @@ fn _wx_upgrade(tok, extra) {
 var _wx_got = 0;
 var _wx_frame = 0;
 
+fn _cat2(x, y) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, x);
+    str_builder_add_cstr(sb, y);
+    return str_data(str_builder_build(sb));
+}
+
 fn _cat_ws(head, pad) {
     var n = strlen(head);
     var out = alloc(n + pad + 3);
@@ -157,18 +164,33 @@ fn _cat_ws(head, pad) {
     return out;
 }
 
+# 1 when the handshake bote makes takes an upgrade whose Sec-WebSocket-Key is `key`.
+fn _wx_key_ok(key) {
+    var rq = str_builder_new();
+    str_builder_add_cstr(rq, "GET /mcp HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ");
+    str_builder_add_cstr(rq, key);
+    str_builder_add_cstr(rq, "\r\n\r\n");
+    var req = str_data(str_builder_build(rq));
+    var sp[8];
+    sys_socketpair(1, 1, 0, &sp);
+    var ws = ws_server_handshake_a(_ws_handle_allocator(), load32(&sp), req, strlen(req));
+    sys_close(load32(&sp));
+    sys_close(load32(&sp + 4));
+    return ws != 0;
+}
+
 # Heap per connection, over 10 connections after one to warm up.
 fn _wx_heap(cfg, req, msg, frames) { return _wx_heap_n(cfg, req, strlen(req), msg, frames); }
 
 fn _wx_heap_n(cfg, req, rn, msg, frames) {
     _wx_conn_n(cfg, req, rn, msg, frames);
-    var before = alloc_used();
+    var before = _bote_kept();
     var i = 0;
     while (i < 10) {
         _wx_conn_n(cfg, req, rn, msg, frames);
         i = i + 1;
     }
-    return (alloc_used() - before) / 10;
+    return (_bote_kept() - before) / 10;
 }
 
 # `head`, then a NUL, then `pad` bytes of x, then CRLF: a header line whose value a
@@ -278,6 +300,66 @@ fn _wx_mint(payload, key) {
     return str_cstr(str_builder_build(sb2));
 }
 
+# ---- 3.9.0: a frame the read refuses, met by a cancellation check ----------------------
+# A client that stays connected, so only a cancellation or the server ends a request: what it
+# reads back for the `n` wire bytes at `raw`, and in _wq_ms how long the connection lasted.
+# With no more to read, the server ends it at the idle deadline of `cfg`.
+var _wq_ms = 0;
+fn _wq_conn(cfg, raw, n) {
+    var p[16];
+    sys_socketpair(1, 1, 0, &p);
+    var sa = load32(&p);
+    var sb = load32(&p + 4);
+    sock_send_all(sb, raw, n);
+    var req = _wx_upgrade("t", "");
+    bote_req_begin();
+    _wq_ms = clock_now_ms();
+    _bote_ws_handler(cfg, sa, req, strlen(req));
+    _wq_ms = clock_now_ms() - _wq_ms;
+    sys_close(sa);
+    var got = 0;
+    var r = sys_read(sb, _wx_got, 65535);
+    while (r > 0) {
+        got = got + r;
+        r = sys_read(sb, _wx_got + got, 65535 - got);
+    }
+    sys_close(sb);
+    # A pong's zeros would end the search for what follows it.
+    var i = 0;
+    while (i < got) {
+        if (load8(_wx_got + i) == 0) { store8(_wx_got + i, 46); }
+        i = i + 1;
+    }
+    store8(_wx_got + got, 0);
+    return _wx_got;
+}
+
+# At `dst`, a client's frame whose first byte is `b0`, its mask 0, with `text`'s own frame
+# inside the first of its `n` payload bytes and zeros after. Returns its length.
+fn _wq_frame(dst, b0, n, text) {
+    var at = 2;
+    store8(dst, b0);
+    if (n < 126) {
+        store8(dst + 1, 0x80 | n);
+    } else {
+        store8(dst + 1, 0x80 | 126);
+        store8(dst + 2, n >> 8);
+        store8(dst + 3, n & 255);
+        at = 4;
+    }
+    memset(dst + at, 0, 4 + n);
+    if (text != 0) { _wx_client_frame(dst + at + 4, text); }
+    return at + 4 + n;
+}
+
+# A tool that asks twice whether it is cancelled, and says what it heard.
+var _wq_heard = 0;
+fn _wq_ask(args, claims) {
+    if (bote_cancelled() == 1) { _wq_heard = _wq_heard + 1; }
+    if (bote_cancelled() == 1) { _wq_heard = _wq_heard + 1; }
+    return "{\"content\":[{\"type\":\"text\",\"text\":\"asked\"}]}";
+}
+
 fn main() {
     alloc_init();
     fl_init();
@@ -305,10 +387,10 @@ fn main() {
     var pv_bad = "GET /mcp HTTP/1.1\r\nHost: x\r\nMCP-Protocol-Version: 1900-01-01\r\n\r\n";
     assert_eq(_ws_check_protocol(0 - 1, pv_bad, strlen(pv_bad), wcfg), HTTP_BAD_REQUEST, "ws: an unknown version is refused");
     bote_req_begin();
-    var pv_used = alloc_used();
+    var pv_used = _bote_kept();
     bote_req_begin();
     _ws_check_protocol(0 - 1, pv_bad, strlen(pv_bad), wcfg);
-    assert_eq(alloc_used() - pv_used, 0, "ws: refusing a version leaves no heap");
+    assert_eq(_bote_kept() - pv_used, 0, "ws: refusing a version leaves no heap");
 
     # --- idle_ms, appended at 3.3.7 ---
     #
@@ -418,26 +500,15 @@ fn main() {
     assert_eq(_wx_heap(scfg, _wx_upgrade(big, "MCP-Protocol-Version: 1900-01-01\r\n"), list, 1), 0, "ws heap: ...and keeps none of a 20 KB token it took");
     var listed = _wx_conn(scfg, _wx_upgrade(big, ""), list, 3);
     assert(_wx_has(listed, "\"tools\"") == 1, "ws heap: a connection of three frames is served");
-    # What ws_server's own handshake keeps, which is not bote's to free (a cyrius issue).
-    var hs_req = _wx_upgrade(big, "");
-    var hsp[16];
-    sys_socketpair(1, 1, 0, &hsp);
-    ws_server_handshake(load32(&hsp), hs_req, strlen(hs_req));
-    var hs0 = alloc_used();
-    ws_server_handshake(load32(&hsp), hs_req, strlen(hs_req));
-    var hs_keep = alloc_used() - hs0;
-    sys_close(load32(&hsp));
-    sys_close(load32(&hsp + 4));
-    var conn_keep = _wx_heap(scfg, _wx_upgrade(big, ""), list, 3);
-    assert(hs_keep > 0 && conn_keep == hs_keep, "ws heap: a connection keeps what ws_server's handshake keeps, and nothing of bote's");
-    # The headers that handshake copies to the heap are bounded first, so a long one is
-    # refused on the arena, where it was kept for good before.
+    assert_eq(_wx_heap(scfg, _wx_upgrade(big, ""), list, 3), 0, "ws heap: ...and keeps nothing: neither its token, nor its handle, nor what the handshake reads");
+    # The handshake judges the headers where they lie, so a long one is kept nowhere. What
+    # Connection says is not judged, so a long one upgrades.
     var lc = str_builder_new();
     str_builder_add_cstr(lc, "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n");
     str_builder_add_cstr(lc, _cat_ws("Connection: Upgrade, ", 60000));
     str_builder_add_cstr(lc, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n");
     var lreq = str_data(str_builder_build(lc));
-    assert(_wx_has(_wx_conn(scfg, lreq, list, 1), "HTTP/1.1 400") == 1, "ws: a 60 KB Connection header is refused");
+    assert(_wx_has(_wx_conn(scfg, lreq, list, 1), "101 Switching") == 1, "ws: a 60 KB Connection header upgrades");
     assert_eq(_wx_heap(scfg, lreq, list, 1), 0, "ws heap: ...and keeps nothing");
     var lu = str_builder_new();
     str_builder_add_cstr(lu, "GET /mcp HTTP/1.1\r\nHost: x\r\n");
@@ -460,20 +531,8 @@ fn main() {
     var kreq = str_data(str_builder_build(lk));
     assert(_wx_has(_wx_conn(scfg, kreq, list, 1), "HTTP/1.1 400") == 1, "ws: a 60 KB key is refused");
     assert_eq(_wx_heap(scfg, kreq, list, 1), 0, "ws heap: ...and keeps nothing");
-    var c256 = _cat_ws("Connection: Upgrade", 256 - 7);
-    var c257 = _cat_ws("Connection: Upgrade", 257 - 7);
-    var r256 = str_builder_new();
-    str_builder_add_cstr(r256, "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n");
-    str_builder_add_cstr(r256, c256);
-    str_builder_add_cstr(r256, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n");
-    assert(_wx_has(_wx_conn(scfg, str_data(str_builder_build(r256)), list, 1), "101 Switching") == 1, "ws: a Connection header of 256 bytes upgrades");
-    var r257 = str_builder_new();
-    str_builder_add_cstr(r257, "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n");
-    str_builder_add_cstr(r257, c257);
-    str_builder_add_cstr(r257, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n");
-    assert(_wx_has(_wx_conn(scfg, str_data(str_builder_build(r257)), list, 1), "HTTP/1.1 400") == 1, "ws: ...and 257 does not");
     var nokey = "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n";
-    assert(_wx_has(_wx_conn(scfg, nokey, list, 1), "HTTP/1.1 400") == 1, "ws: no key, refused here as the handshake would");
+    assert(_wx_has(_wx_conn(scfg, nokey, list, 1), "HTTP/1.1 400") == 1, "ws: no key, refused");
     var v12 = "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 12\r\nAuthorization: Bearer t\r\n\r\n";
     assert(_wx_has(_wx_conn(scfg, v12, list, 1), "HTTP/1.1 400") == 1, "ws: another version, refused");
     var short_key = "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n";
@@ -488,9 +547,8 @@ fn main() {
     var toolong = _wx_conn(scfg, _wx_upgrade(huge, ""), list, 1);
     assert(_wx_has(toolong, "HTTP/1.1 400") == 1 && _wx_has(toolong, "101 Switching") == 0, "ws: a token too long to keep is refused before the upgrade");
 
-    # 3.6.5: a NUL in a header. bote read each value up to its NUL, and ws_server's
-    # handshake copies it to the end of its line, so 60 KB behind a NUL passed the bound
-    # and was kept. RFC 9110 5.5 lets a recipient refuse any field value holding one.
+    # 3.6.5: a NUL in a header. RFC 9110 5.5 lets a recipient refuse any field value holding
+    # one, and bote does: a value read up to its NUL is not what the client sent.
     var up_line = "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n";
     var rest = "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n";
     var ncr = _wx_nul_req(up_line, "Connection: Upgrade", 60000, rest);
@@ -502,7 +560,7 @@ fn main() {
       "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n");
     var nun = _wx_nul_len;
     assert(_wx_has(_wx_conn_n(scfg, nur, nun, list, 1), "HTTP/1.1 400") == 1, "ws: 60 KB behind a NUL in Upgrade is refused");
-    assert_eq(_wx_heap_n(scfg, nur, nun, list, 1), 0, "ws heap: ...and keeps nothing (a completed upgrade kept 61,600 B)");
+    assert_eq(_wx_heap_n(scfg, nur, nun, list, 1), 0, "ws heap: ...and keeps nothing");
     var nkr = _wx_nul_req("GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n",
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", 60000, "Sec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n");
     var nkn = _wx_nul_len;
@@ -511,16 +569,10 @@ fn main() {
     var nor = _wx_nul_req("GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n", "X-Note: a", 1, rest);
     assert(_wx_has(_wx_conn_n(scfg, nor, _wx_nul_len, list, 1), "HTTP/1.1 400") == 1, "ws: a NUL in any header is refused");
 
-    # The key is the base64 of 16 bytes, which the handshake checks after it has copied
-    # every header; it is checked here first.
+    # The key is the base64 of 16 bytes.
     var bang = "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: !!!!!!!!!!!!!!!!!!!!!!==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n";
     assert(_wx_has(_wx_conn(scfg, bang, list, 1), "HTTP/1.1 400") == 1, "ws: a key outside base64 is refused");
-    assert_eq(_wx_heap(scfg, bang, list, 1), 0, "ws heap: ...and keeps nothing (64 B before)");
-    var bang256 = str_builder_new();
-    str_builder_add_cstr(bang256, "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n");
-    str_builder_add_cstr(bang256, c256);
-    str_builder_add_cstr(bang256, "Sec-WebSocket-Key: !!!!!!!!!!!!!!!!!!!!!!==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n");
-    assert_eq(_wx_heap(scfg, str_data(str_builder_build(bang256)), list, 1), 0, "ws heap: ...with a 256-byte Connection too (320 B before)");
+    assert_eq(_wx_heap(scfg, bang, list, 1), 0, "ws heap: ...and keeps nothing");
     var nopad = "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=x\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n";
     assert(_wx_has(_wx_conn(scfg, nopad, list, 1), "HTTP/1.1 400") == 1, "ws: a key not ending == is refused");
     var b64sym = "GET /mcp HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ab+/ab+/ab+/ab+/ab+/aA==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer t\r\n\r\n";
@@ -536,17 +588,17 @@ fn main() {
         if ((kc >= 65 && kc <= 90) || (kc >= 97 && kc <= 122) || (kc >= 48 && kc <= 57) || kc == 43 || kc == 47) { want = 1; }
         memcpy(kb, "AAAAAAAAAAAAAAAAAAAAAA==", 25);
         store8(kb, kc);
-        if (_ws_key_ok(kb) != want) { kwrong = kwrong + 1; }
+        if (_wx_key_ok(kb) != want) { kwrong = kwrong + 1; }
         memcpy(kb, "AAAAAAAAAAAAAAAAAAAAAA==", 25);
         store8(kb + 21, kc);
-        if (_ws_key_ok(kb) != want) { kwrong = kwrong + 1; }
+        if (_wx_key_ok(kb) != want) { kwrong = kwrong + 1; }
         kc = kc + 1;
     }
     assert_eq(kwrong, 0, "ws key: each of 255 bytes, first and last, judged as base64 is");
-    assert_eq(_ws_key_ok("AAAAAAAAAAAAAAAAAAAAAA=A"), 0, "ws key: the last byte must be =");
-    assert_eq(_ws_key_ok("AAAAAAAAAAAAAAAAAAAAAAA="), 0, "ws key: ...and the one before it");
-    assert_eq(_ws_key_ok("AAAAAAAAAAAAAAAAAAAAAA=="), 1, "ws key: 22 and ==");
-    assert_eq(_ws_key_ok("AAAAAAAAAAAAAAAAAAAAAA==A"), 0, "ws key: 25 bytes");
+    assert_eq(_wx_key_ok("AAAAAAAAAAAAAAAAAAAAAA=A"), 0, "ws key: the last byte must be =");
+    assert_eq(_wx_key_ok("AAAAAAAAAAAAAAAAAAAAAAA="), 0, "ws key: ...and the one before it");
+    assert_eq(_wx_key_ok("AAAAAAAAAAAAAAAAAAAAAA=="), 1, "ws key: 22 and ==");
+    assert_eq(_wx_key_ok("AAAAAAAAAAAAAAAAAAAAAA==A"), 0, "ws key: 25 bytes");
 
     # A connection keeps one copy of its token, made the first time a handler is handed
     # it, however many frames call one. 3.6.4 made a copy per frame: 2 MB for 100 calls
@@ -565,8 +617,8 @@ fn main() {
     var h1 = _wx_heap(fcfg, _wx_upgrade(big, ""), call, 1);
     var h10 = _wx_heap(fcfg, _wx_upgrade(big, ""), call, 10);
     var h100 = _wx_heap(fcfg, _wx_upgrade(big, ""), call, 100);
-    assert(h1 > hs_keep + 20000 && h1 < hs_keep + 20100, "ws heap: one call keeps the handshake's bytes and one copy of the token");
-    # What each later call keeps is its `args`, which a handler may keep (roadmap 3.8.x).
+    assert(h1 > 20000 && h1 < 20100, "ws heap: one call keeps one copy of the token");
+    # What each later call keeps is its `args`, which a handler may keep (roadmap 3.9.x).
     assert(h10 > h1 && h10 - h1 <= 9 * 16, "ws heap: nine more calls keep their args and no token");
     assert_eq(h100 - h1, 11 * (h10 - h1), "ws heap: ...and a hundred keep eleven times that");
     _wx_kept = 0;
@@ -664,6 +716,85 @@ fn main() {
     assert_eq(jh10, jh1, "recheck heap: judging ten frames keeps what one does");
     _bote_jwt_clock = 0;
     BOTE_WS_RECHECK_MS = 1000;
+
+    # A handler that asks whether it is cancelled reads what has arrived. A ping, pong or close
+    # over 125 bytes, or in fragments, is refused part way in: the rest of it is no frame, and
+    # must not be served as one. What came before it is served, and the connection ends there.
+    var qreg = tool_registry_new();
+    registry_register(qreg, tool_def_new("ask", "A", schema_new("object", 0, vec_new())));
+    var qdsp = dispatcher_new(qreg);
+    dispatcher_handle(qdsp, "ask", &_wq_ask);
+    var qcfg = ws_config_new("/mcp", 0x0100007F, 8393);
+    store64(qcfg + 40, qdsp);
+    ws_config_with_idle_ms(qcfg, 20000);
+    var qraw = alloc(4096);
+    var qask = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ask\"}}";
+    var qtwo = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}";
+    var qin = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}";
+    var qafter = "{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"ping\"}";
+    var qname = vec_new();
+    vec_push(qname, "a ping of 140 bytes");
+    vec_push(qname, "a ping in fragments");
+    vec_push(qname, "a close of 140 bytes");
+    vec_push(qname, "a fragmented ping of nothing, on a listen line");
+    sakshi_set_emit_hook(&_wx_hook);
+    var qn = 0;
+    var qk = 0;
+    while (qk < 4) {
+        # The text frame inside starts where the refused read stops, four bytes of mask on.
+        qn = _wx_client_frame(qraw, qask);
+        qn = qn + _wx_client_frame(qraw + qn, qtwo);
+        if (qk == 0) { qn = qn + _wq_frame(qraw + qn, 0x89, 140, qin); }
+        if (qk == 1) { qn = qn + _wq_frame(qraw + qn, 0x09, 100, qin); }
+        if (qk == 2) { qn = qn + _wq_frame(qraw + qn, 0x88, 140, qin); }
+        if (qk == 3) {
+            # No mask and no payload: the read takes all of it, and nothing is left to wake a
+            # wait on the socket.
+            store8(qraw + qn, 0x09);
+            store8(qraw + qn + 1, 0);
+            qn = qn + 2;
+            ws_config_with_listen(qcfg, bote_listen_line_new(4));
+        } else {
+            qn = qn + _wx_client_frame(qraw + qn, qafter);
+        }
+        _wq_heard = 0;
+        store8(_wx_log, 0);
+        var qgot = _wq_conn(qcfg, qraw, qn);
+        assert(_wx_has(qgot, "\"id\":1,\"result\"") == 1 && _wq_heard == 0, _cat2("refused: the call that asks is answered, and not cancelled, before ", vec_get(qname, qk)));
+        assert(_wx_has(qgot, "\"id\":2,\"result\"") == 1, _cat2("refused: ...and the frame between them served, before ", vec_get(qname, qk)));
+        assert(_wx_has(qgot, "\"id\":99") == 0 && _wx_has(qgot, "\"id\":100") == 0 && _wx_has(qgot, "\"error\"") == 0, _cat2("refused: ...and nothing in it or behind it, of ", vec_get(qname, qk)));
+        assert(_wq_ms < 15000, _cat2("refused: ...the connection ended at once, not at its idle deadline, by ", vec_get(qname, qk)));
+        assert(_wx_has(_wx_log, "ws frame refused") == 1 && _wx_level == SK_WARN, _cat2("refused: ...with a WARN, for ", vec_get(qname, qk)));
+        qk = qk + 1;
+    }
+    ws_config_with_listen(qcfg, 0);
+    # The same without the check: the loop reads the frame itself.
+    var qpn = _wx_client_frame(qraw, qtwo);
+    qpn = qpn + _wq_frame(qraw + qpn, 0x89, 140, qin);
+    qpn = qpn + _wx_client_frame(qraw + qpn, qafter);
+    var qloop = _wq_conn(qcfg, qraw, qpn);
+    assert(_wx_has(qloop, "\"id\":2,\"result\"") == 1 && _wx_has(qloop, "\"id\":99") == 0 && _wx_has(qloop, "\"id\":100") == 0 && _wq_ms < 15000, "refused: a loop that meets one itself ends the same way");
+    # A batch: its second call looks again, through what the first one's look queued.
+    var qb = alloc(512);
+    var qbn = str_builder_new();
+    str_builder_add_cstr(qbn, "[{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"ask\"}},");
+    str_builder_add_cstr(qbn, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"ask\"}}]");
+    var qbs = str_data(str_builder_build(qbn));
+    var qbl = strlen(qbs);
+    qn = _wq_frame(qb, 0x81, qbl, 0);
+    memcpy(qb + qn - qbl, qbs, qbl);
+    qn = qn + _wq_frame(qb + qn, 0x89, 140, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":4}}");
+    _wq_heard = 0;
+    var qbg = _wq_conn(qcfg, qb, qn);
+    assert(_wx_has(qbg, "\"id\":3,\"result\"") == 1 && _wx_has(qbg, "\"id\":4,\"result\"") == 1 && _wq_heard == 0, "refused: a cancellation inside a refused ping cancels neither call of a batch");
+    # 125 bytes are a ping: answered with its bytes, and what follows served.
+    qn = _wx_client_frame(qraw, qask);
+    qn = qn + _wq_frame(qraw + qn, 0x89, 125, qin);
+    qn = qn + _wx_client_frame(qraw + qn, qafter);
+    ws_config_with_idle_ms(qcfg, 200);
+    var qok = _wq_conn(qcfg, qraw, qn);
+    assert(_wx_has(qok, "\"id\":1,\"result\"") == 1 && _wx_has(qok, "\"id\":100,\"result\"") == 1 && _wx_has(qok, "\"id\":99,\"result\"") == 0, "refused: a ping of 125 bytes is not, nor what it holds served");
+    sakshi_clear_emit_hook();
     #endif
 
     return assert_summary();

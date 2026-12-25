@@ -173,12 +173,12 @@ lib/                        — cyrius stdlib + AGNOS dep bundles,
                               thread_local, sakshi, ct, keccak, random,
                               sigil, tls, sandhi; ws_server manually
                               included by transport_ws.cyr only)
-[deps.libro]   git = "MacCracken/libro"   tag = "2.11.3"  (its deps.patra 1.16.6 and
-                                                   deps.sigil 3.13.15 equal the fold's)
-[deps.majra]   git = "MacCracken/majra"   tag = "2.13.0"
+[deps.libro]   git = "MacCracken/libro"   tag = "2.15.0"  (its deps.patra 1.17.3 and
+                                                   deps.sigil 3.14.9 equal the fold's)
+[deps.majra]   git = "MacCracken/majra"   tag = "2.13.1"
 
-  Those are the ONLY two [deps.<name>] blocks. sigil 3.13.15, sakshi 2.5.10,
-  patra 1.16.6 and bayan 1.11.1 arrive via the cyrius stdlib fold, not a git pin — the
+  Those are the ONLY two [deps.<name>] blocks. sigil 3.14.9, sakshi 2.7.1,
+  patra 1.17.3 and bayan 1.11.7 arrive via the cyrius stdlib fold, not a git pin — the
   former [deps.sigil] / [deps.sakshi] registry-lag pins were removed at
   3.3.1 (sigil's had gone stale and was holding bote behind two
   authentication bypasses).
@@ -187,24 +187,27 @@ tests/
 ├── bote.tcyr                  — 991 core assertions
 ├── conformance.tcyr           — 218 (JSON-RPC 2.0 + MCP 2025-11-25 + 2026-07-28, by spec clause, via codec_process_message)
 ├── bote_auth.tcyr             — 91 (bearer + allowlist + JWT + PKCE validators; 401 log lines; the 403; the head check)
+├── bote_cancel.tcyr           — 141 (cancelling a request in flight: the check, the codec, stdio, unix, a WebSocket, HTTP, a fetch's child)
 ├── bote_content.tcyr          — 25 (content blocks + annotations)
 ├── bote_fetch.tcyr            — 62 (a request made in a child: the record, the cap, the deadline, a real GET, no heap)
 ├── bote_fs_tools.tcyr         — 78 (fs_tools; refused-path log lines; control bytes read back as valid JSON)
 ├── bote_http_era.tcyr         — 2000 (MCP 2026-07-28 on HTTP, on the real handlers over a socketpair; scopes and the 403)
 ├── bote_host.tcyr             — 207 (host registry + SSRF + resolved-address classifiers + the IPv6 parser vs cyrius's)
-├── bote_jwks.tcyr             — 49 (a jwks_uri: what it may be, real fetches from a child)
-├── bote_jwt.tcyr              — 510 (JWT: HS256, RS256, ES256, JWK Sets, every claim, scopes, the cache, keys from a source, no heap)
+├── bote_jwks.tcyr             — 53 (a jwks_uri: what it may be, real fetches from a child, and in this process as on agnos)
+├── bote_jwt.tcyr              — 518 (JWT: HS256, RS256, ES256, JWK Sets, every claim, scopes, the cache, keys from a source, no heap)
 ├── bote_libro_tools.tcyr      — 103 (libro_tools; incl. the tampered-chain
 │                                 error decode + populated-chain proof paths)
+├── bote_listen.tcyr           — 225 (subscriptions/listen: the filter, and real streams on the three HTTP handlers)
+├── bote_listen_line.tcyr      — 193 (subscriptions/listen where the connection is the stream: stdio, unix, WebSocket)
 ├── bote_log.tcyr              — 50 (src/log.cyr: levels, line bytes, escaping, truncation)
 ├── bote_display.tcyr          — 107 (3.8.1: titles, icons, serverInfo's details and instructions)
-├── bote_output.tcyr           — 264 (3.8.0: a tool's outputSchema, registration to the heap)
+├── bote_output.tcyr           — 267 (3.8.0: a tool's outputSchema, registration to the heap)
 ├── bote_input.tcyr            — 148 (3.8.2: multi round-trip requests, -32021, the sealed state and its binding, the heap)
 ├── bote_tool_schema.tcyr      — 103 (3.8.3: an inputSchema as its own JSON, what registration refuses, the list, the heap)
-├── bote_schema_walk.tcyr      — 124 (3.8.5: one walk of a value, the counting keywords, additionalProperties, paths, the heap)
-├── bote_request_keys.tcyr     — 92 (3.8.6: a request naming a key twice, or one that is no text, refused on every path)
+├── bote_schema_walk.tcyr      — 125 (3.8.5: one walk of a value, the counting keywords, additionalProperties, paths, the heap)
+├── bote_request_keys.tcyr     — 94 (3.8.6: a request naming a key twice, or one that is no text, refused on every path)
 ├── bote_schema_eq.tcyr        — 92 (3.8.7: const, enum of any value, uniqueItems and type arrays, by JSON Schema's equality)
-├── bote_schema_parts.tcyr     — 77 (3.8.8: prefixItems, contains, propertyNames, dependentRequired and dependentSchemas)
+├── bote_schema_parts.tcyr     — 79 (3.8.8: prefixItems, contains, propertyNames, dependentRequired and dependentSchemas)
 ├── bote_schema_comp.tcyr      — 135 (3.8.9: allOf, anyOf, oneOf, not, if / then / else, the budget, keywords by dialect)
 ├── bote_schema_ref.tcyr       — 266 (3.8.10: $ref within its document, registration's refusals, the depth; 3.8.12: $id and URIs as the client reads them, not and if typing)
 ├── bote_regex.tcyr            — 229 (3.8.11: the pattern engine, matching as JavaScript does, linear time; 3.8.12: compile bounded, names, classes by halving; 3.8.14: what JavaScript refuses, read through what bote declines)
@@ -214,21 +217,26 @@ tests/
 ├── bote_schema_client.tcyr    — 133 (3.8.14: what the client cannot compile; Object.prototype's names and odd counts as it reads them)
 ├── bote_schema_uneval.tcyr    — 150 (3.8.15: unevaluatedProperties and unevaluatedItems; what the client's Ajv counts otherwise or throws on, refused; the 3.8.14 review)
 ├── bote_pkce.tcyr             — 17 (RFC 7636 PKCE-S256)
+├── bote_progress.tcyr         — 110 (progress on a request's own stream, on every transport)
 ├── bote_sandbox.tcyr          — 13 (sandbox runner adapter)
 ├── bote_streamable.tcyr       — 64 (streamable HTTP / SSE)
-├── bote_transport_unix.tcyr   — 76 (unix socket transport + accept policy + deadlines + closed-peer write)
-├── bote_web_tools.tcyr        — 88 (web_tools; URL + resolved-address SSRF guard; the records their children write)
-├── bote_ws.tcyr               — 94 (WebSocket; send-deadline drop; `-31403` per frame; what an upgrade and a connection keep)
+├── bote_threads.tcyr          — 82 (bote on worker threads: each case from several threads at once)
+├── bote_line_limit.tcyr       — 59 (3.9.0: the longest line stdio and unix take, and the buffer that grows to it)
+├── bote_alloc_scope.tcyr      — 21 (3.9.0: what one message makes and a later one reads, made inside an embedder's allocation scope)
+├── bote_transport_unix.tcyr   — 84 (unix socket transport + accept policy + deadlines + closed-peer write)
+├── bote_web_tools.tcyr        — 114 (web_tools; URL + resolved-address SSRF guard; the records their children write, and what a request keeps where there is no child)
+├── bote_ws.tcyr               — 114 (WebSocket; send-deadline drop; `-31403` per frame; what an upgrade and a connection keep)
 ├── bote_core_only_smoke.tcyr  — drift guard (includes only dist/bote-core.cyr)
-└── bote.bcyr                  — 48 hot-path benchmarks
+├── cpu_clock.cyr              — the thread's processor time, for a bound on how long a computation takes
+└── bote.bcyr                  — 54 hot-path benchmarks
 
 fuzz/
 ├── codec_parse.fcyr
 ├── codec_process.fcyr
 ├── jsonx_extract.fcyr
-├── jwt.fcyr                  — any byte of a good token, changed, is refused; the decoder against bayan's; no heap
+├── jwt.fcyr                  — any byte of a good token, changed, is refused; the decoder against a second one; no heap
 ├── jsonx_valid.fcyr          — RFC 8259 syntax check: corpus, prefixes, byte substitutions
-├── http_era.fcyr             — Base64 against bayan's, every substituted request gets one of three answers, no heap
+├── http_era.fcyr             — Base64 against a second decoder, every substituted request gets one of three answers, no heap
 ├── resource_template.fcyr    — what a template matches re-expands to the same URI, byte for byte
 ├── oauth_metadata.fcyr       — what an operator configures cannot leave its header parameter, the document stays JSON, and no request reaches a scoped tool without its scope
 ├── ssrf_ipv6.fcyr            — host.cyr's IPv6 parser against cyrius's, plus ssrf_check on mutated URLs
@@ -236,6 +244,11 @@ fuzz/
 ├── output_shape.fcyr         — (3.8.0) an outputSchema's 2025-11-25 form and a result's shaping are JSON, in each revision's shape, with no heap
 ├── input_schema.fcyr         — (3.8.3) an inputSchema given as JSON is refused or kept as bayan reads it, and listed as written, with no heap
 ├── schema_walk.fcyr          — (3.8.5) random schemas over the keywords bote judges and random values, each verdict a reference's on bayan's parse, with no heap
+├── http_head.fcyr            — (3.6.5) a NUL in a request's head found where a byte loop finds it, never past its end
+├── req_arena.fcyr            — (3.7.0) random cycles of the request arena: no block over another, and bounded memory
+├── listen_filter.fcyr        — (3.7.2) a subscriptions/listen filter judged as its parts say, with no heap
+├── cancel_lines.fcyr         — (3.7.5) a cancellation found among the lines read past a request, with no heap
+├── regex.fcyr                — (3.8.11) the pattern engine against a reference that shares none of it
 └── request_keys.fcyr         — (3.8.6) tools/calls whose keys repeat or are no text, by a grammar that knows which, through both checks and the codec
 
 docs/
@@ -244,12 +257,12 @@ docs/
 ├── cyrius-feedback.md         — port-era language issues (historical; all resolved)
 ├── resolved-lang-issues.md    — bote's upstream cyrius filings + the fix each landed
 ├── spec-compliance.md         — MCP conformance matrix, 2025-11-25 and 2026-07-28 (incl. the open gaps)
-├── development/roadmap.md     — forward-facing only: next patch → 3.6.x, decisions, 4.0 criteria
-├── development/issues/        — consumer-filed bote issues; all closed, under archive/
+├── development/roadmap.md     — forward-facing only: the next patch, the tool surface, bote's own rules, open decisions, 4.0 criteria
+├── development/issues/        — consumer-filed bote issues; the closed ones, with their resolutions, are under archive/
 └── audit/                     — dated audit reports
 ```
 
-The per-module test-file split (thirteen per-module `tests/bote_*.tcyr`
+The per-module test-file split (thirty-nine per-module `tests/bote_*.tcyr`
 files, the by-spec-clause `tests/conformance.tcyr`, plus the core-only
 drift smoke) is a
 deliberate organization choice — it mirrors `src/` layout and makes
@@ -381,8 +394,10 @@ Maintained in `src/error.cyr::bote_err_rpc_code`; `-32002` and the cursor refusa
 ### stdio
 Line-oriented JSON-RPC over fd 0 / fd 1. Reads chunks from stdin,
 splits on `\n`, dispatches each complete line, leaves partial lines in
-a 128 KB heap-allocated buffer. EOF flushes any final non-terminated
-line.
+its buffer. EOF flushes any final non-terminated line. A line may be 131,072
+bytes long, its newline included, or what `transport_stdio_with_max_line`
+sets (3.9.0); a longer one is answered with `-32700` and skipped. The buffer
+starts at 131,072 bytes and grows only for a line that needs more.
 
 ### HTTP/1.1
 Runs on the stdlib's **sandhi** HTTP server (`sandhi_server_run_opts`, since
@@ -414,7 +429,9 @@ rather than fall back to anything guessable.
 
 ### Unix domain socket
 Same line-oriented protocol as stdio, but over `AF_UNIX`. Socket file
-is unlinked + recreated on bind. Per-connection 128 KB buffer.
+is unlinked + recreated on bind. The line limit and the buffer are as
+stdio's, with `transport_unix_with_max_line` (3.9.0); clients are served one
+at a time and share the one buffer.
 Local-only — no auth or origin checks.
 
 ### Bridge (TS clients)
@@ -502,14 +519,14 @@ standing rules are in CLAUDE.md under Key Principles.
 
 | Artifact | Count | Where |
 |---|---|---|
-| Core unit tests | 969 | `tests/bote.tcyr` |
+| Core unit tests | 991 | `tests/bote.tcyr` |
 | Protocol conformance | 218 | `tests/conformance.tcyr` — by spec clause, through `codec_process_message` (3.4.5) |
-| Module tests | 4493 | the other twenty-four `tests/bote_*.tcyr` files; each is listed with its count in CLAUDE.md's testing table |
-| **Total assertions** | **5680** | plus the `bote_core_only_smoke.tcyr` drift guard; all of them also pass under `qemu-aarch64` (`cyrius test --aarch64`), as they have since 3.3.11 |
-| Benchmarks | 44 | `tests/bote.bcyr` |
+| Module tests | 7008 | the other thirty-nine `tests/bote_*.tcyr` files; each is listed with its count in CLAUDE.md's testing table |
+| **Total assertions** | **8217** | plus the `bote_core_only_smoke.tcyr` drift guard; all of them also pass under `qemu-aarch64` (`cyrius test --aarch64`), as they have since 3.3.11 |
+| Benchmarks | 54 | `tests/bote.bcyr` |
 | Third-party conformance | 39 of 39, 22 of 30 | `scripts/conformance.sh`: the official suite's required lists for 2026-07-28 and 2025-11-25, and the official client on all four of its transports, its OAuth flow included |
-| Fuzz harnesses | 15 | `fuzz/*.fcyr` |
+| Fuzz harnesses | 19 | `fuzz/*.fcyr` |
 
-All hot paths sub-10 µs on x86_64 (`AMD Ryzen 7 5800H`). Side-by-side
+The plain dispatch and codec paths take under 10 µs on x86_64 (`AMD Ryzen 7 5800H`). Side-by-side
 with the Rust v0.92.0 baseline in
 [docs/benchmarks-rust-v-cyrius.md](../benchmarks-rust-v-cyrius.md).

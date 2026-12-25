@@ -350,9 +350,9 @@ fn main() {
         _registry_add_u(reg, t, &st);
         var one = _no_crlf(js);
         if (streq(tool_def_input_json(t), one) == 0) { println(js); println(tool_def_input_json(t)); return 20; }
-        var h0 = alloc_used();
+        var h0 = _bote_kept();
         var list = _build_tools_list_result_a(a, reg, 0, round % 2);
-        heap = heap + alloc_used() - h0;
+        heap = heap + _bote_kept() - h0;
         if (jsonx_valid(list, strlen(list)) == 0) { println(list); return 30; }
         var lv = bayan_json_v_parse_buf(list, strlen(list));
         var lis = _member(bayan_json_v_arr_get(_member(lv, "tools"), 0), "inputSchema");

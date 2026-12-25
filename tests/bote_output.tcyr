@@ -530,9 +530,9 @@ fn main() {
     var hm_um = _call_msg("t_users", 1);
     _ret = "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}";
     codec_process_message_a(bote_req_begin(), hm_ok, d, 0);
-    var h0 = alloc_used();
+    var h0 = _bote_kept();
     codec_process_message_a(bote_req_begin(), hm_ok, d, 0);
-    var base = alloc_used() - h0;
+    var base = _bote_kept() - h0;
     var big = str_builder_new();
     str_builder_add_cstr(big, "{\"content\":[],\n\"structuredContent\":{\"temperature\":\"");
     var bi = 0;
@@ -540,10 +540,10 @@ fn main() {
     str_builder_add_cstr(big, "\"}}");
     _ret = str_data(str_builder_build(big));
     codec_process_message_a(bote_req_begin(), hm_w, d, 0);
-    var h1 = alloc_used();
+    var h1 = _bote_kept();
     var hi = 0;
     while (hi < 10) { codec_process_message_a(bote_req_begin(), hm_w, d, 0); hi = hi + 1; }
-    assert_eq(alloc_used() - h1, base * 10, "heap: ten results on two lines refused with 60 KB in them keep only their args");
+    assert_eq(_bote_kept() - h1, base * 10, "heap: ten results on two lines refused with 60 KB in them keep only their args");
     var rec = str_builder_new();
     str_builder_add_cstr(rec, "{\"r\":\"");
     bi = 0;
@@ -551,10 +551,10 @@ fn main() {
     str_builder_add_cstr(rec, "\"}");
     _ret = str_data(str_builder_build(rec));
     codec_process_message_a(bote_req_begin(), hm_ok, d, 0);
-    var h1b = alloc_used();
+    var h1b = _bote_kept();
     hi = 0;
     while (hi < 10) { codec_process_message_a(bote_req_begin(), hm_ok, d, 0); hi = hi + 1; }
-    assert_eq(alloc_used() - h1b, base * 10, "heap: a 60 KB bare record as a text block keeps only args (1.2 KB a call more through 3.7.7)");
+    assert_eq(_bote_kept() - h1b, base * 10, "heap: a 60 KB bare record as a text block keeps only args (1.2 KB a call more through 3.7.7)");
     var arr = str_builder_new();
     str_builder_add_cstr(arr, "[");
     var ai = 0;
@@ -563,10 +563,10 @@ fn main() {
     _ret = str_data(str_builder_build(arr));
     codec_process_message_a(bote_req_begin(), hm_u, d, 0);
     codec_process_message_a(bote_req_begin(), hm_um, d, 0);
-    var h2 = alloc_used();
+    var h2 = _bote_kept();
     hi = 0;
     while (hi < 10) { codec_process_message_a(bote_req_begin(), hm_u, d, 0); codec_process_message_a(bote_req_begin(), hm_um, d, 0); hi = hi + 1; }
-    assert_eq(alloc_used() - h2, base * 20, "heap: a 60 KB bare array lifted, text added and wrapped, on both revisions, keeps only args");
+    assert_eq(_bote_kept() - h2, base * 20, "heap: a 60 KB bare array lifted, text added and wrapped, on both revisions, keeps only args");
     # A ramp: each refused result a little larger than the last, past every size above.
     var ramp = vec_new();
     var ri = 0;
@@ -579,14 +579,14 @@ fn main() {
         vec_push(ramp, str_data(str_builder_build(rb)));
         ri = ri + 1;
     }
-    var h3 = alloc_used();
+    var h3 = _bote_kept();
     ri = 0;
     while (ri < 60) { _ret = vec_get(ramp, ri); codec_process_message_a(bote_req_begin(), hm_u, d, 0); ri = ri + 1; }
-    assert(alloc_used() - h3 - base * 60 < 8388608, "heap: 60 refused results, each a little larger, keep under 8 MB beyond args");
-    var h4 = alloc_used();
+    assert(_bote_kept() - h3 - base * 60 < 8388608, "heap: 60 refused results, each a little larger, keep under 8 MB beyond args");
+    var h4 = _bote_kept();
     ri = 0;
     while (ri < 60) { _ret = vec_get(ramp, ri); codec_process_message_a(bote_req_begin(), hm_u, d, 0); ri = ri + 1; }
-    assert_eq(alloc_used() - h4, base * 60, "heap: ...and the same 60 again keep only args");
+    assert_eq(_bote_kept() - h4, base * 60, "heap: ...and the same 60 again keep only args");
     # A long list: forty tools, each with a 4 KB outputSchema whose root is an array.
     var ld = dispatcher_new(tool_registry_new());
     var li = 0;
@@ -611,10 +611,10 @@ fn main() {
     var lmm = _msg("tools/list", "", 1);
     codec_process_message_a(bote_req_begin(), lml, ld, 0);
     codec_process_message_a(bote_req_begin(), lmm, ld, 0);
-    var h5 = alloc_used();
+    var h5 = _bote_kept();
     li = 0;
     while (li < 10) { codec_process_message_a(bote_req_begin(), lml, ld, 0); codec_process_message_a(bote_req_begin(), lmm, ld, 0); li = li + 1; }
-    assert_eq(alloc_used() - h5, 0, "heap: a list of forty 4 KB outputSchemas, on both revisions, keeps nothing");
+    assert_eq(_bote_kept() - h5, 0, "heap: a list of forty 4 KB outputSchemas, on both revisions, keeps nothing");
     # And forty whose roots are objects, which have no other form to make room for them.
     var od = dispatcher_new(tool_registry_new());
     li = 0;
@@ -632,10 +632,10 @@ fn main() {
     }
     codec_process_message_a(bote_req_begin(), lml, od, 0);
     codec_process_message_a(bote_req_begin(), lmm, od, 0);
-    var h6 = alloc_used();
+    var h6 = _bote_kept();
     li = 0;
     while (li < 10) { codec_process_message_a(bote_req_begin(), lml, od, 0); codec_process_message_a(bote_req_begin(), lmm, od, 0); li = li + 1; }
-    assert_eq(alloc_used() - h6, 0, "heap: a list of forty 4 KB outputSchemas with object roots, on both revisions, keeps nothing");
+    assert_eq(_bote_kept() - h6, 0, "heap: a list of forty 4 KB outputSchemas with object roots, on both revisions, keeps nothing");
     var lr = codec_process_message(lml, ld, 0);
     assert(_has(lr, "\"items\":{\"$ref\":\"#/properties/result/$defs/x\"}") == 1, "list: the 2025-11-25 form of a long schema");
 
@@ -726,13 +726,13 @@ fn main() {
     var lkm0[16];
     var lkm1[16];
     bote_req_mark(&lkm0);
-    var lh0 = alloc_used();
+    var lh0 = _bote_kept();
     var lfound = jsonx_has(lk, lq300);
     var lmiss = jsonx_has(lk, lq301);
     var lmiss2 = jsonx_has(lk, lq299);
     bote_req_mark(&lkm1);
     assert(lfound == 1 && lmiss == 0 && lmiss2 == 0, "review 3.8.1: a 300-byte key with an escape is found by what it decodes to, and only that");
-    assert(load64(&lkm0) == load64(&lkm1) && load64(&lkm0 + 8) == load64(&lkm1 + 8) && alloc_used() == lh0, "review 3.8.1: ...with nothing taken from the arena or the heap");
+    assert(load64(&lkm0) == load64(&lkm1) && load64(&lkm0 + 8) == load64(&lkm1 + 8) && _bote_kept() == lh0, "review 3.8.1: ...with nothing taken from the arena or the heap");
     assert_eq(_jx_dec_eq("a\\u00e9\\ud83d\\ude00\\n", 21, "a\xc3\xa9\xf0\x9f\x98\x80\n", 8), 1, "review 3.8.1: decoding as it compares, each kind of escape");
     assert_eq(_jx_dec_eq("a\\u00e9", 7, "a\xc3\xa9x", 4), 0, "review 3.8.1: ...a key shorter than the name");
     # The scanner reads a key of 256 bytes or more as it reads a short one: 2,000 keys of

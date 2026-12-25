@@ -1,0 +1,345 @@
+# The longest line stdio and the Unix transport take, and the buffer that grows to it (3.9.0):
+# bote_line_buf_ready and bote_line_buf_grow (src/conn.cyr), transport_stdio_with_max_line and
+# transport_unix_with_max_line. A line is judged by its length and by what the handler read of
+# it, so one that was cut, or damaged when the buffer moved, does not pass.
+# Run: cyrius test tests/bote_line_limit.tcyr
+
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/alloc.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/syscalls.cyr"
+include "lib/io.cyr"
+include "lib/hashmap.cyr"
+include "lib/bayan.cyr"
+include "lib/fnptr.cyr"
+include "lib/chrono.cyr"
+include "lib/tagged.cyr"
+include "lib/net.cyr"
+include "lib/freelist.cyr"
+include "lib/thread.cyr"
+include "lib/thread_local.cyr"
+include "lib/assert.cyr"
+
+include "src/log.cyr"
+include "src/error.cyr"
+include "src/protocol.cyr"
+include "src/jsonx.cyr"
+include "src/regex.cyr"
+include "src/format.cyr"
+include "src/registry.cyr"
+include "src/prompts.cyr"
+include "src/resources.cyr"
+include "src/events.cyr"
+include "src/audit.cyr"
+include "src/dispatch.cyr"
+include "src/codec.cyr"
+include "src/schema.cyr"
+include "src/stream.cyr"
+include "src/session.cyr"
+include "src/auth.cyr"
+include "src/conn.cyr"
+include "src/http_era.cyr"
+include "src/listen.cyr"
+include "src/transport_stdio.cyr"
+include "src/transport_unix.cyr"
+
+var LL_IN = "build/line-limit.in";
+var LL_OUT = "build/line-limit.out";
+
+# The bytes of `args` and their sum weighed by position, which a byte lost, doubled or moved
+# changes: what the handler answers.
+fn _ll_sum(p, n) {
+    var h = 0;
+    var i = 0;
+    while (i < n) {
+        h = (h * 31 + load8(p + i)) & 0xFFFFFFFF;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn _ll_text(n, h) {
+    var sb = str_builder_new();
+    str_builder_add_int(sb, n);
+    str_builder_add_cstr(sb, " bytes, sum ");
+    str_builder_add_int(sb, h);
+    return str_data(str_builder_build(sb));
+}
+
+fn _ll_handler(args, claims) {
+    var n = strlen(args);
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"content\":[{\"type\":\"text\",\"text\":\"");
+    str_builder_add_cstr(sb, _ll_text(n, _ll_sum(args, n)));
+    str_builder_add_cstr(sb, "\"}]}");
+    return str_data(str_builder_build(sb));
+}
+
+fn _ll_dispatcher() {
+    var reg = tool_registry_new();
+    registry_register(reg, tool_def_new("sum", "sum", tool_schema_from_json("{\"type\":\"object\"}")));
+    var d = dispatcher_new(reg);
+    dispatcher_handle(d, "sum", &_ll_handler);
+    return d;
+}
+
+# What _ll_line's request makes the handler answer.
+var _ll_want = 0;
+
+# At `out`, a tools/call of id `id` that is a line of `total` bytes, its newline included.
+# Returns `total`.
+fn _ll_line(out, id, total) {
+    var head = "{\"jsonrpc\":\"2.0\",\"id\":";
+    var mid = ",\"method\":\"tools/call\",\"params\":{\"name\":\"sum\",\"arguments\":";
+    var n = strlen(head);
+    memcpy(out, head, n);
+    store8(out + n, 48 + id);
+    memcpy(out + n + 1, mid, strlen(mid));
+    n = n + 1 + strlen(mid);
+    var args = n;
+    memcpy(out + n, "{\"pad\":\"", 8);
+    n = n + 8;
+    var i = 0;
+    while (n < total - 5) {
+        store8(out + n, 97 + (i * 7 + i / 251) % 26);
+        i = i + 1;
+        n = n + 1;
+    }
+    memcpy(out + n, "\"}}}\n", 5);
+    # The arguments end two braces before the newline.
+    _ll_want = _ll_text(total - 3 - args, _ll_sum(out + args, total - 3 - args));
+    return total;
+}
+
+fn _ll_has(hay, needle) {
+    if (strstr(hay, needle) >= 0) { return 1; }
+    return 0;
+}
+
+# Serve the `n` bytes at `msg` over stdio, from a file to a file: what it wrote, as a cstr.
+fn _ll_stdio(d, msg, n) {
+    file_write_all(LL_IN, msg, n);
+    var rfd = file_open(LL_IN, O_RDONLY, 0);
+    var wfd = file_open(LL_OUT, O_WRONLY | O_CREAT | O_TRUNC, 384);
+    _stdio_serve(d, rfd, wfd);
+    file_close(rfd);
+    file_close(wfd);
+    var out = alloc(65536);
+    var got = file_read_all(LL_OUT, out, 65535);
+    if (got < 0) { got = 0; }
+    store8(out + got, 0);
+    #ifndef CYRIUS_TARGET_AGNOS
+    sys_unlink(LL_IN);
+    sys_unlink(LL_OUT);
+    #endif
+    return out;
+}
+
+# A line of `total` bytes and a ping behind it, over stdio: 1 when the line was answered with
+# what the handler reads of it, 0 when it was refused, -1 for anything else. The ping must be
+# answered either way.
+fn _ll_stdio_takes(d, total) {
+    var msg = alloc(total + 64);
+    var n = _ll_line(msg, 1, total);
+    var ping = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n";
+    memcpy(msg + n, ping, strlen(ping));
+    return _ll_verdict(_ll_stdio(d, msg, n + strlen(ping)));
+}
+
+fn _ll_verdict(out) {
+    if (_ll_has(out, "\"id\":5,\"result\":{}") == 0) { return 0 - 1; }
+    if (_ll_has(out, "\"id\":1,") == 1 && _ll_has(out, _ll_want) == 1 && _ll_has(out, "-32700") == 0) { return 1; }
+    if (_ll_has(out, "\"id\":1,") == 0 && _ll_has(out, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error: line too long\"}}\n") == 1) { return 0; }
+    return 0 - 1;
+}
+
+# A line of `total` bytes and three pings behind it, in one piece at `out`: its length.
+fn _ll_three(out, total) {
+    var n = _ll_line(out, 1, total);
+    var i = 0;
+    while (i < 3) {
+        memcpy(out + n, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n", 41);
+        store8(out + n + 22, 53 + i);
+        n = n + 41;
+        i = i + 1;
+    }
+    return n;
+}
+
+# 1 when `out` refuses that line, once, and answers each of the pings.
+fn _ll_three_ok(out) {
+    if (_ll_has(out, "\"id\":1,") == 1 || _ll_has(out, "line too long") == 0) { return 0; }
+    return _ll_has(out, "\"id\":5,\"result\":{}") & _ll_has(out, "\"id\":6,\"result\":{}") & _ll_has(out, "\"id\":7,\"result\":{}");
+}
+
+fn _ll_cap(lb) { return load64(lb + 8); }
+
+#ifndef CYRIUS_TARGET_AGNOS
+var _llu_d = 0;
+var _llu_fd = 0;
+fn _llu_thread(i) {
+    _unix_handle_client(_llu_fd, _llu_d);
+    sys_close(_llu_fd);
+    return 0;
+}
+
+# Send the `n` bytes at `msg`, `step` at a time, to a client of the Unix transport served on
+# another thread, then shut the sending side: what it answered, as a cstr.
+fn _ll_unix(d, msg, n, step) {
+    var sp[8];
+    sys_socketpair(AF_UNIX, SOCK_STREAM, 0, &sp);
+    _llu_d = d;
+    _llu_fd = load32(&sp);
+    var fd = load32(&sp + 4);
+    var t = thread_create(&_llu_thread, 0);
+    var at = 0;
+    while (at < n) {
+        var k = step;
+        if (k > n - at) { k = n - at; }
+        if (sock_send_all(fd, msg + at, k) < 0) { at = n; }
+        at = at + k;
+    }
+    sock_shutdown(fd, 1);
+    var out = alloc(65536);
+    var got = 0;
+    var open = 1;
+    while (open == 1 && got < 65535) {
+        var t2, r = sock_recv(fd, out + got, 65535 - got);
+        if (is_err_result(t2) == 1 || r <= 0) { open = 0; } else { got = got + r; }
+    }
+    store8(out + got, 0);
+    thread_join(t);
+    sys_close(fd);
+    return out;
+}
+
+fn _ll_unix_takes(d, total, step) {
+    var msg = alloc(total + 64);
+    var n = _ll_line(msg, 1, total);
+    var ping = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n";
+    memcpy(msg + n, ping, strlen(ping));
+    return _ll_verdict(_ll_unix(d, msg, n + strlen(ping), step));
+}
+#endif
+
+fn main() {
+    alloc_init();
+    sakshi_set_level(SK_ERROR);
+    var d = _ll_dispatcher();
+
+    # ---------------- the buffer ----------------
+    var lb[16];
+    store64(&lb, 0);
+    store64(&lb + 8, 0);
+    assert_eq(bote_line_buf_ready(&lb, 300000), 1, "buffer: made");
+    assert_eq(_ll_cap(&lb), 131072, "buffer: 128 KiB to start, whatever the limit");
+    var i = 0;
+    while (i < 131072) { store8(load64(&lb) + i, i * 13 + i / 256); i = i + 1; }
+    var sum = _ll_sum(load64(&lb), 131072);
+    assert_eq(bote_line_buf_grow(&lb, 131072, 300000), 1, "buffer: grows");
+    assert_eq(_ll_cap(&lb), 262144, "buffer: ...to twice its size");
+    assert_eq(_ll_sum(load64(&lb), 131072), sum, "buffer: ...with what it held");
+    assert_eq(bote_line_buf_grow(&lb, 131072, 300000), 1, "buffer: grows again");
+    assert_eq(_ll_cap(&lb), 300000, "buffer: ...to the limit and not past it");
+    assert_eq(_ll_sum(load64(&lb), 131072), sum, "buffer: ...with what it held");
+    assert_eq(bote_line_buf_grow(&lb, 131072, 300000), 0, "buffer: at the limit it grows no more");
+    assert(bote_line_buf_ready(&lb, 300000) == 1 && _ll_cap(&lb) == 300000, "buffer: the next client has the one the last one grew");
+    assert(bote_line_buf_ready(&lb, 100) == 1 && _ll_cap(&lb) == 100, "buffer: a limit lowered below it gives it up for a smaller one");
+    assert_eq(bote_line_buf_grow(&lb, 10, 100), 0, "buffer: ...which is at its limit");
+    assert(bote_line_buf_ready(&lb, 1000) == 1 && _ll_cap(&lb) == 100, "buffer: a limit raised again keeps it");
+    assert(bote_line_buf_grow(&lb, 100, 1000) == 1 && _ll_cap(&lb) == 200, "buffer: ...until a line needs more");
+    memcpy(load64(&lb), "kept", 5);
+    fl_fail_after(0);
+    assert_eq(bote_line_buf_grow(&lb, 200, 1000), 0, "buffer: no memory, no growth");
+    fl_fail_after(0 - 1);
+    assert(_ll_cap(&lb) == 200 && streq(load64(&lb), "kept") == 1, "buffer: ...and it is as it was");
+    var none[16];
+    store64(&none, 0);
+    store64(&none + 8, 0);
+    fl_fail_after(0);
+    assert_eq(bote_line_buf_ready(&none, 1000), 0, "buffer: no memory for the first one");
+    fl_fail_after(0 - 1);
+    assert_eq(load64(&none), 0, "buffer: ...is none");
+
+    # ---------------- stdio ----------------
+    assert_eq(transport_stdio_with_max_line(0), 131072, "stdio: 0 is no limit, and leaves it as it was");
+    assert_eq(transport_stdio_with_max_line(0 - 5), 131072, "stdio: nor is a negative one");
+    assert_eq(_ll_stdio_takes(d, 131072), 1, "stdio: 131,072 bytes by default, the newline included");
+    assert_eq(_ll_stdio_takes(d, 131073), 0, "stdio: ...and not one more");
+    assert_eq(_ll_cap(&_stdio_line), 131072, "stdio: ...on the buffer it always had");
+    assert_eq(transport_stdio_with_max_line(300000), 300000, "stdio: a limit of its consumer's");
+    assert_eq(_ll_stdio_takes(d, 500), 1, "stdio: a short line");
+    assert_eq(_ll_cap(&_stdio_line), 131072, "stdio: ...and a limit alone takes no memory");
+    assert_eq(_ll_stdio_takes(d, 131073), 1, "stdio: past the old limit");
+    assert_eq(_ll_cap(&_stdio_line), 262144, "stdio: ...on a buffer twice the size");
+    assert_eq(_ll_stdio_takes(d, 262144), 1, "stdio: a line that fills it");
+    assert_eq(_ll_cap(&_stdio_line), 262144, "stdio: ...and needs no larger one");
+    assert_eq(_ll_stdio_takes(d, 262145), 1, "stdio: one byte more");
+    assert_eq(_ll_cap(&_stdio_line), 300000, "stdio: ...on one of the limit's size");
+    assert_eq(_ll_stdio_takes(d, 299999), 1, "stdio: a byte under the limit");
+    assert_eq(_ll_stdio_takes(d, 300000), 1, "stdio: the limit");
+    assert_eq(_ll_stdio_takes(d, 300001), 0, "stdio: a byte over it");
+    assert_eq(_ll_stdio_takes(d, 1000000), 0, "stdio: far over it, refused once");
+    var su = _bote_kept();
+    var fw = 0;
+    while (fw < 3) { bote_line_buf_grow(&lb, 0, 100000 * (fw + 1)); fw = fw + 1; }
+    assert_eq(_bote_kept(), su, "stdio: the buffer's memory is not the heap's, which would keep each one outgrown");
+    # The end of stdin ends the last line, whose length counts without a newline there.
+    var tail = alloc(300001);
+    _ll_line(tail, 1, 299999);
+    assert(_ll_has(_ll_stdio(d, tail, 299998), _ll_want) == 1, "stdio: a last line without its newline");
+    assert_eq(transport_stdio_with_max_line(64), 64, "stdio: a limit below the first buffer's size");
+    var ping40 = "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"ping\"}                       \n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}                        \n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}\n";
+    var small = _ll_stdio(d, ping40, strlen(ping40));
+    assert(_ll_has(small, "\"id\":6,\"result\"") == 1, "stdio: 64 bytes of 64");
+    assert(_ll_has(small, "\"id\":7") == 0 && _ll_has(small, "line too long") == 1, "stdio: 65 of 64");
+    assert(_ll_has(small, "\"id\":8,\"result\"") == 1, "stdio: ...and the next is served");
+    assert_eq(_ll_cap(&_stdio_line), 64, "stdio: ...on a buffer of the limit");
+    # The rest of a refused line and what is behind it arrive together.
+    transport_stdio_with_max_line(200);
+    var three = alloc(1024);
+    assert(_ll_three_ok(_ll_stdio(d, three, _ll_three(three, 300))) == 1, "stdio: three lines behind one refused, each served");
+    transport_stdio_with_max_line(131072);
+
+    # ---------------- the Unix transport ----------------
+    #ifndef CYRIUS_TARGET_AGNOS
+    assert_eq(transport_unix_with_max_line(0), 131072, "unix: 0 is no limit, and leaves it as it was");
+    assert_eq(_ll_unix_takes(d, 131072, 131072), 1, "unix: 131,072 bytes by default, the newline included");
+    assert_eq(_ll_unix_takes(d, 131073, 131073), 0, "unix: ...and not one more");
+    assert_eq(transport_unix_with_max_line(300000), 300000, "unix: a limit of its consumer's");
+    assert_eq(_ll_unix_takes(d, 500, 500), 1, "unix: a short line");
+    assert_eq(_ll_cap(&_unix_line), 131072, "unix: ...and a limit alone takes no memory");
+    assert_eq(_ll_unix_takes(d, 131073, 1000), 1, "unix: past the old limit, a thousand bytes at a time");
+    assert_eq(_ll_cap(&_unix_line), 262144, "unix: ...on a buffer twice the size");
+    assert_eq(_ll_unix_takes(d, 300000, 4093), 1, "unix: the limit");
+    assert_eq(_ll_cap(&_unix_line), 300000, "unix: ...on one of the limit's size");
+    assert_eq(_ll_unix_takes(d, 300001, 4093), 0, "unix: a byte over it");
+    assert_eq(_ll_unix_takes(d, 1000000, 65536), 0, "unix: far over it, refused once");
+    # Several lines in one write, each served in its turn, the long one between.
+    var many = alloc(400000);
+    var mn = _ll_line(many, 1, 200000);
+    var first = _ll_want;
+    mn = mn + _ll_line(many + mn, 2, 150);
+    var second = _ll_want;
+    mn = mn + _ll_line(many + mn, 3, 180000);
+    var mo = _ll_unix(d, many, mn, mn);
+    var p1 = strstr(mo, first);
+    var p2 = strstr(mo, second);
+    var p3 = strstr(mo, _ll_want);
+    assert(p1 >= 0 && p2 > p1 && p3 > p2, "unix: a long line, a short one and a long one, in their order");
+    transport_unix_with_max_line(200);
+    var tn = _ll_three(three, 300);
+    assert(_ll_three_ok(_ll_unix(d, three, tn, tn)) == 1, "unix: three lines behind one refused, each served");
+    # A client that hangs up in the middle of a line leaves nothing for the next one to answer for.
+    _ll_unix(d, three, 199, 199);
+    assert(_ll_has(_ll_unix(d, three + 300, 82, 82), "\"id\":6,\"result\":{}") == 1, "unix: two lines from the client after one that ended inside a line");
+    transport_unix_with_max_line(131072);
+    #endif
+
+    return assert_summary();
+}
+
+var rc = main();
+sys_exit(rc);
